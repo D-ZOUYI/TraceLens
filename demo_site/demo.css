@@ -1,0 +1,13 @@
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; color: #1f2937; background: #f8fafc; line-height: 1.7; }
+header { display: flex; align-items: center; justify-content: space-between; padding: 14px 28px; background: #0f172a; color: #fff; }
+header a { color: #e2e8f0; text-decoration: none; margin-left: 16px; }
+header .logo { font-weight: 700; font-size: 18px; margin-left: 0; color: #fff; }
+main { max-width: 820px; margin: 32px auto; padding: 0 20px 60px; }
+h1 { font-size: 30px; margin-bottom: 12px; }
+.links { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0; }
+.links a, .cta { display: inline-block; padding: 10px 18px; border-radius: 8px; background: #2563eb; color: #fff; text-decoration: none; }
+.plans { display: flex; gap: 16px; flex-wrap: wrap; margin: 20px 0; }
+.plan { flex: 1 1 180px; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; }
+.spacer { height: 60vh; }
+footer { text-align: center; color: #64748b; padding: 20px; font-size: 13px; }

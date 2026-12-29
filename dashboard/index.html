@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TraceLens · 轻量网站分析</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">TraceLens</div>
+  <nav id="tabs">
+    <button data-tab="overview" class="active">概览</button>
+    <button data-tab="realtime">实时</button>
+    <button data-tab="acquisition">获客</button>
+    <button data-tab="behavior">行为</button>
+    <button data-tab="retention">留存</button>
+    <button data-tab="attribution">归因对比</button>
+    <button data-tab="data">数据与口径</button>
+  </nav>
+  <div class="range">
+    <label>起 <input id="from" type="date"></label>
+    <label>止 <input id="to" type="date"></label>
+    <button id="apply-range">应用</button>
+  </div>
+</header>
+<main>
+  <section id="tab-overview" class="tab active">
+    <h2>概览 <small id="ov-range" class="muted"></small></h2>
+    <div id="ov-kpis" class="kpis"></div>
+    <div class="panel"><h3>趋势</h3><div id="ov-chart"></div></div>
+    <div class="grid2">
+      <div class="panel"><h3>渠道 Top 10</h3><div id="ov-channels"></div></div>
+      <div class="panel"><h3>设备</h3><div id="ov-devices"></div><h3>地区</h3><div id="ov-regions"></div></div>
+    </div>
+  </section>
+  <section id="tab-realtime" class="tab">
+    <h2>实时（最近 30 分钟）</h2>
+    <div class="kpis"><div class="kpi"><div class="kpi-name">在线访客</div><div class="kpi-val" id="rt-active">-</div></div></div>
+    <div class="grid2">
+      <div class="panel"><h3>事件流</h3><div id="rt-events"></div></div>
+      <div class="panel"><h3>热门页面</h3><div id="rt-pages"></div></div>
+    </div>
+  </section>
+  <section id="tab-acquisition" class="tab">
+    <h2>获客</h2>
+    <div class="panel"><h3>来源 / 媒介</h3><div id="acq-channels"></div></div>
+    <div class="panel"><h3>落地页</h3><div id="acq-landing"></div></div>
+  </section>
+  <section id="tab-behavior" class="tab">
+    <h2>行为</h2>
+    <div class="panel"><h3>三步漏斗（定价页 → 点击注册 → 完成注册）</h3><div id="beh-funnel"></div></div>
+    <div class="grid2">
+      <div class="panel"><h3>热门页面</h3><div id="beh-pages"></div></div>
+      <div class="panel"><h3>事件</h3><div id="beh-events"></div></div>
+    </div>
+  </section>
+  <section id="tab-retention" class="tab">
+    <h2>周留存 cohort</h2>
+    <div class="panel"><div id="ret-table"></div></div>
+  </section>
+  <section id="tab-attribution" class="tab">
+    <h2>归因对比解释器</h2>
+    <div class="controls">
+      <label>转化事件 <select id="attr-event"><option value="signup">signup</option><option value="purchase">purchase</option></select></label>
+      <label>Time-Decay 半衰期（天）<input id="attr-half" type="number" value="7" min="0.5" step="0.5"></label>
+      <label><input id="attr-direct" type="checkbox" checked> 包含 Direct</label>
+      <button id="attr-run">重新计算</button>
+    </div>
+    <div id="attr-summary"></div>
+    <h3>自动解释</h3>
+    <div id="attr-explanations" class="cards"></div>
+    <div class="panel"><h3>模型并排对比</h3><div id="attr-table"></div></div>
+    <div class="grid2">
+      <div class="panel"><h3>差异排行（最大占比差 pp）</h3><div id="attr-bars"></div></div>
+      <div class="panel"><h3>触点位置分布</h3><div id="attr-position"></div></div>
+    </div>
+  </section>
+  <section id="tab-data" class="tab">
+    <h2>数据与口径</h2>
+    <div class="controls">
+      <button id="btn-simulate">生成合成数据（12 周）</button>
+      <button id="btn-reset" class="danger">清空全部事件</button>
+    </div>
+    <p id="data-status" class="muted"></p>
+    <div class="panel"><h3>指标口径</h3><div id="definitions"></div></div>
+    <div class="panel"><h3>最近事件</h3><div id="raw-events"></div></div>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

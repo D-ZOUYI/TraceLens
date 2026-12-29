@@ -1,0 +1,209 @@
+(function () {
+  "use strict";
+  const state = { from: "", to: "", tab: "overview", realtimeTimer: null };
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const fmt = (n) => (n == null ? "-" : Number(n).toLocaleString("zh-CN"));
+  const pct = (n) => (n == null ? "-" : Number(n).toFixed(1) + "%");
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const TAG_LABELS = {
+    last_click_underestimate: "被 Last-Click 低估",
+    last_click_overestimate: "被 Last-Click 高估",
+    assist: "助攻渠道",
+    stable: "归因稳定"
+  };
+  const COLORS = { pv: "#2563eb", sessions: "#0d9488", conversions: "#d97706" };
+
+  function qs(obj) {
+    const u = new URLSearchParams();
+    Object.entries(obj).forEach(([k, v]) => {
+      if (v === "" || v == null || v === false) return;
+      u.set(k, v === true ? "1" : v);
+    });
+    return u.toString();
+  }
+  const rangeParams = () => ({ from: state.from, to: state.to });
+  async function api(path, opts) {
+    const res = await fetch(path, opts);
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  }
+  function table(headers, rows) {
+    if (!rows.length) return "<p class='muted'>暂无数据</p>";
+    return "<table><thead><tr>" + headers.map((h) => `<th>${esc(h)}</th>`).join("") + "</tr></thead><tbody>" +
+      rows.map((r) => "<tr>" + r.map((c) => `<td>${esc(c)}</td>`).join("") + "</tr>").join("") +
+      "</tbody></table>";
+  }
+  function lineChart(el, labels, series) {
+    const W = 760, H = 240, P = { l: 48, r: 16, t: 16, b: 28 };
+    const max = Math.max(1, ...series.flatMap((s) => s.values));
+    const n = Math.max(1, labels.length - 1);
+    const x = (i) => P.l + (i / n) * (W - P.l - P.r);
+    const y = (v) => P.t + (1 - v / max) * (H - P.t - P.b);
+    let svg = `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img">`;
+    for (let g = 0; g <= 4; g++) {
+      const v = (max / 4) * g;
+      svg += `<line x1="${P.l}" y1="${y(v)}" x2="${W - P.r}" y2="${y(v)}" class="grid"/>` +
+        `<text x="${P.l - 6}" y="${y(v) + 4}" class="axis" text-anchor="end">${Math.round(v)}</text>`;
+    }
+    const step = Math.max(1, Math.ceil(labels.length / 7));
+    labels.forEach((lb, i) => {
+      if (i % step === 0 || i === labels.length - 1) {
+        svg += `<text x="${x(i)}" y="${H - 8}" class="axis" text-anchor="middle">${esc(lb.slice(5))}</text>`;
+      }
+    });
+    series.forEach((s) => {
+      const pts = s.values.map((v, i) => `${x(i)},${y(v)}`).join(" ");
+      svg += `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2"/>`;
+    });
+    svg += "</svg><div class='legend'>" +
+      series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("") + "</div>";
+    el.innerHTML = svg;
+  }
+  function barList(el, items, valueKey) {
+    if (!items.length) { el.innerHTML = "<p class='muted'>暂无数据</p>"; return; }
+    const max = Math.max(1, ...items.map((it) => it[valueKey] || 0));
+    el.innerHTML = items.map((it) =>
+      `<div class="bar-row"><span class="bar-label">${esc(it.label)}</span>` +
+      `<span class="bar-track"><span class="bar-fill" style="width:${(it[valueKey] / max) * 100}%"></span></span>` +
+      `<span class="bar-val">${esc(it.display != null ? it.display : it[valueKey])}</span></div>`).join("");
+  }
+
+  async function loadOverview() {
+    const d = await api("/api/overview?" + qs(rangeParams()));
+    $("#ov-range").textContent = `${d.range.from} ~ ${d.range.to}`;
+    const k = d.kpis;
+    $("#ov-kpis").innerHTML = [
+      ["PV", fmt(k.pv)], ["UV", fmt(k.uv)], ["会话", fmt(k.sessions)],
+      ["转化事件", fmt(k.conversions)], ["转化率", pct(k.conversion_rate)],
+      ["互动会话", fmt(k.engaged_sessions)], ["互动率", pct(k.engagement_rate)]
+    ].map(([n, v]) => `<div class="kpi"><div class="kpi-name">${n}</div><div class="kpi-val">${v}</div></div>`).join("");
+    lineChart($("#ov-chart"), d.trend.map((t) => t.date), [
+      { name: "PV", color: COLORS.pv, values: d.trend.map((t) => t.pv) },
+      { name: "会话", color: COLORS.sessions, values: d.trend.map((t) => t.sessions) },
+      { name: "转化", color: COLORS.conversions, values: d.trend.map((t) => t.conversions) }
+    ]);
+    $("#ov-channels").innerHTML = table(["来源", "媒介", "会话", "占比", "用户", "转化"],
+      d.channels.map((c) => [c.source, c.medium, fmt(c.sessions), pct(c.share), fmt(c.users), fmt(c.conversions)]));
+    barList($("#ov-devices"), d.devices.map((x) => ({ label: x.device, sessions: x.sessions, display: `${fmt(x.sessions)} (${pct(x.share)})` })), "sessions");
+    barList($("#ov-regions"), d.regions.map((x) => ({ label: x.region, sessions: x.sessions, display: `${fmt(x.sessions)} (${pct(x.share)})` })), "sessions");
+  }
+
+  async function loadRealtime() {
+    const d = await api("/api/realtime?window=30");
+    $("#rt-active").textContent = fmt(d.active_users);
+    $("#rt-events").innerHTML = table(["时间", "事件", "访客", "页面", "来源/媒介", "设备", "地区"],
+      d.events.map((e) => [
+        new Date(e.event_ts).toLocaleTimeString("zh-CN", { hour12: false }),
+        e.event_name, e.client_id, e.page_path, `${e.source || ""} / ${e.medium || ""}`,
+        e.device || "", e.region || ""
+      ]));
+    $("#rt-pages").innerHTML = table(["页面", "PV"], d.top_pages.map((p) => [p.page_path, fmt(p.pv)]));
+  }
+
+  async function loadAcquisition() {
+    const d = await api("/api/acquisition?" + qs(rangeParams()));
+    $("#acq-channels").innerHTML = table(["来源", "媒介", "会话", "占比", "用户", "转化会话", "转化率"],
+      d.channels.map((c) => [c.source, c.medium, fmt(c.sessions), pct(c.share), fmt(c.users), fmt(c.conversions), pct(c.conversion_rate)]));
+    $("#acq-landing").innerHTML = table(["落地页", "会话", "转化会话", "转化率"],
+      d.landing_pages.map((p) => [p.landing_page, fmt(p.sessions), fmt(p.conversions), pct(p.conversion_rate)]));
+  }
+
+  async function loadBehavior() {
+    const d = await api("/api/behavior?" + qs(rangeParams()));
+    $("#beh-pages").innerHTML = table(["页面", "PV", "UV"], d.pages.map((p) => [p.page_path, fmt(p.pv), fmt(p.uv)]));
+    $("#beh-events").innerHTML = table(["事件", "次数", "用户数"], d.events.map((e) => [e.event_name, fmt(e.count), fmt(e.users)]));
+    const max = Math.max(1, ...d.funnel.map((s) => s.count));
+    $("#beh-funnel").innerHTML = d.funnel.map((s) =>
+      `<div class="funnel-step"><div class="funnel-head"><b>${esc(s.label)}</b>` +
+      `<span>${fmt(s.count)} 会话 · 相对上一步 ${pct(s.rate_from_prev)} · 相对首步 ${pct(s.rate_from_first)}</span></div>` +
+      `<div class="funnel-bar"><span style="width:${(s.count / max) * 100}%"></span></div></div>`).join("");
+  }
+
+  async function loadRetention() {
+    const d = await api("/api/retention?weeks=8");
+    if (!d.cohorts.length) { $("#ret-table").innerHTML = "<p class='muted'>暂无数据</p>"; return; }
+    const cols = Math.max(...d.cohorts.map((c) => c.values.length));
+    const head = ["周 cohort", "规模"].concat(Array.from({ length: cols }, (_, i) => `第 ${i} 周`));
+    $("#ret-table").innerHTML = `<table class="cohort"><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>` +
+      d.cohorts.map((c) => `<tr><td>${c.cohort}</td><td>${fmt(c.size)}</td>` +
+        Array.from({ length: cols }, (_, i) => {
+          const v = c.values[i];
+          if (v == null) return "<td></td>";
+          return `<td style="background:rgba(37,99,235,${(v / 100) * 0.85})">${v.toFixed(1)}%</td>`;
+        }).join("") + "</tr>").join("") + "</tbody></table>";
+  }
+
+  async function loadAttribution() {
+    const params = Object.assign({
+      event: $("#attr-event").value,
+      half_life: $("#attr-half").value,
+      include_direct: $("#attr-direct").checked
+    }, rangeParams());
+    const d = await api("/api/attribution?" + qs(params));
+    $("#attr-summary").innerHTML = `<p>转化事件 <b>${esc(d.conversion_event)}</b> · 时间范围 ${esc(d.range.from)} ~ ${esc(d.range.to)} · ` +
+      `转化次数 <b>${fmt(d.conversions)}</b> · 半衰期 ${d.params.half_life_days} 天 · ${d.params.include_direct ? "包含" : "不包含"} Direct</p>`;
+    const models = [["last_click", "Last-Click"], ["first_click", "First-Click"], ["linear", "Linear"], ["time_decay", "Time-Decay"]];
+    $("#attr-table").innerHTML = table(["渠道"].concat(models.map((m) => m[1] + " 占比"), ["最大差异 (pp)", "解释"]),
+      d.channels.map((c) => [c.channel].concat(models.map((m) => pct(c.share[m[0]])), [c.spread_pp.toFixed(1), TAG_LABELS[c.explain.tag] || c.explain.tag])));
+    $("#attr-explanations").innerHTML = d.explanations.length
+      ? d.explanations.map((x) =>
+          `<div class="card"><div class="card-tag">${esc(TAG_LABELS[x.tag] || x.tag)} · 差异 ${x.spread_pp.toFixed(1)}pp</div>` +
+          `<p>${esc(x.text)}</p></div>`).join("")
+      : "<p class='muted'>当前没有需要解释的差异渠道。</p>";
+    barList($("#attr-bars"), d.channels.slice(0, 10).map((c) => ({ label: c.channel, spread_pp: c.spread_pp, display: c.spread_pp.toFixed(1) + "pp" })), "spread_pp");
+    $("#attr-position").innerHTML = table(["渠道", "首触占比", "中段占比", "末触占比", "触点计数"],
+      d.channels.map((c) => [c.channel, pct(c.position.first * 100), pct(c.position.middle * 100), pct(c.position.last * 100), fmt(c.position.total)]));
+  }
+
+  async function loadData() {
+    const [st, defs, ev] = await Promise.all([
+      api("/api/status"), api("/api/definitions"), api("/api/events?limit=50")
+    ]);
+    $("#data-status").textContent =
+      `事件总数 ${fmt(st.total)}（实时 ${fmt(st.live)}，合成 ${fmt(st.simulated)}）· 日期范围 ${st.min_date || "-"} ~ ${st.max_date || "-"}`;
+    $("#definitions").innerHTML = table(["指标", "口径", "来源"], defs.metrics.map((m) => [m.name, m.definition, m.source]));
+    $("#raw-events").innerHTML = table(["时间", "类型", "事件", "访客", "会话", "页面", "来源/媒介", "设备", "地区", "互动(ms)"],
+      ev.events.map((e) => [
+        new Date(e.event_ts).toISOString().replace("T", " ").slice(0, 19), e.source_type, e.event_name,
+        e.client_id, e.session_id || "", e.page_path || "", `${e.source || ""} / ${e.medium || ""}`,
+        e.device || "", e.region || "", fmt(e.engagement_time_msec)
+      ]));
+  }
+
+  const loaders = {
+    overview: loadOverview, realtime: loadRealtime, acquisition: loadAcquisition,
+    behavior: loadBehavior, retention: loadRetention, attribution: loadAttribution, data: loadData
+  };
+  async function showTab(name) {
+    state.tab = name;
+    $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    $$(".tab").forEach((s) => s.classList.toggle("active", s.id === "tab-" + name));
+    if (state.realtimeTimer) { clearInterval(state.realtimeTimer); state.realtimeTimer = null; }
+    try { await loaders[name](); } catch (e) { console.error(e); }
+    if (name === "realtime") state.realtimeTimer = setInterval(() => loaders.realtime().catch(() => {}), 5000);
+  }
+  document.addEventListener("DOMContentLoaded", () => {
+    $$("#tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+    $("#apply-range").addEventListener("click", () => {
+      state.from = $("#from").value;
+      state.to = $("#to").value;
+      showTab(state.tab);
+    });
+    $("#attr-run").addEventListener("click", () => loadAttribution().catch(console.error));
+    $("#btn-simulate").addEventListener("click", async () => {
+      $("#data-status").textContent = "正在生成合成数据…";
+      await api("/api/simulate", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ weeks: 12, seed: 42 })
+      });
+      await loadData();
+    });
+    $("#btn-reset").addEventListener("click", async () => {
+      if (!confirm("确认清空全部事件？")) return;
+      await api("/api/reset", { method: "POST" });
+      await loadData();
+    });
+    showTab("overview");
+  });
+})();

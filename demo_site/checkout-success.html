@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TraceLens Demo · 结算成功</title>
+  <link rel="stylesheet" href="/demo.css">
+</head>
+<body>
+<header>
+  <a class="logo" href="/">TraceLens Demo</a>
+  <nav>
+    <a href="/">首页</a>
+    <a href="/features.html">功能</a>
+    <a href="/pricing.html">定价</a>
+    <a href="/blog.html">博客</a>
+  </nav>
+</header>
+<main>
+  <h1>结算成功</h1>
+  <p>感谢购买，你已解锁全部功能。</p>
+  <p><a class="cta" href="/">返回首页</a></p>
+</main>
+<footer>TraceLens demo site · 仅用于本地演示</footer>
+<script src="/config.js"></script>
+<script src="/lens.js"></script>
+<script>
+  window.addEventListener("load", function () {
+    var plan = new URLSearchParams(location.search).get("plan") || "pro";
+    var value = { starter: 29, pro: 79, team: 199 }[plan] || 79;
+    if (window.lens) window.lens.track("purchase", { plan: plan, value: value });
+  });
+</script>
+</body>
+</html>

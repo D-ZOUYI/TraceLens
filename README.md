@@ -1,0 +1,84 @@
+# TraceLens
+
+TraceLens 是一个轻量、自托管的网站分析工具：自带采集脚本、采集服务、SQLite 存储、分析引擎和看板，零第三方依赖，离线可运行。核心特色是「归因对比解释器」——对同一批转化并排计算四种归因模型，自动解释渠道被高估或低估的原因。
+
+## 特性
+
+- 自研采集脚本 `snippet/lens.js`：client id（`_wl` cookie）、会话（30 分钟超时 / 来源变化）、`session_start` / `page_view` / `user_engagement` / `scroll` / `click` 自动事件、`sendBeacon` 上报。
+- 采集服务 `POST/GET /g/collect` + SQLite 存储，支持 CORS 与参数校验。
+- 看板：概览、实时、获客、行为（漏斗）、周留存、**归因对比**、数据与口径。
+- 演示站点：带 utm 渠道入口和转化页，用于真实采集。
+- 固定种子合成 12 周多触点日志（`simulate`），保证演示可复现。
+- 采集协议与指标口径文档：[docs/protocol.md](docs/protocol.md)、[docs/metric-definitions.md](docs/metric-definitions.md)。
+
+## 架构
+
+```
+演示站点 (:8788) --lens.js--> 采集服务 (:8787 /g/collect) --> SQLite
+                                                                  |
+                                     看板 (:8787) <-- 分析引擎 <--+
+```
+
+详见 [docs/README.md](docs/README.md)（文档索引）、[docs/architecture.md](docs/architecture.md)、[docs/protocol.md](docs/protocol.md) 与 [docs/metric-definitions.md](docs/metric-definitions.md)。
+
+## 快速开始
+
+要求：Python 3.12+（仅标准库）。
+
+```bash
+# 1) 写入 12 周合成历史数据（可选，也可以只用演示站点真实采集）
+python scripts/run.py simulate
+
+# 2) 启动看板（:8787）与演示站点（:8788）
+python scripts/run.py serve
+```
+
+打开：
+
+- 看板：<http://127.0.0.1:8787/>
+- 演示站点：<http://127.0.0.1:8788/>
+
+在演示站点首页选择一个渠道入口进入定价页 → 点击「立即注册」→ 在注册成功页点击「去结算」；回到看板的「实时」页能看到刚刚的事件，在「行为」页看到漏斗计数增长，在「归因对比」页查看四个模型的差异与解释卡片。
+
+## 命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `python scripts/run.py serve [--port 8787] [--demo-port 8788] [--open]` | 启动服务 |
+| `python scripts/run.py simulate [--weeks 12] [--seed 42]` | 覆盖写入合成历史数据 |
+| `python scripts/run.py reset` | 清空全部事件 |
+| `python scripts/run.py test` | 运行全部测试（等价于 `python -m unittest discover -s tests -v`） |
+
+也可在「数据与口径」页直接点击按钮生成合成数据或清空事件。
+
+## 目录结构
+
+```
+collector/   采集解析、SQLite 存储、HTTP 服务
+analytics/   会话化、指标聚合、归因模型与解释器、指标口径
+simulator/   合成日志生成器
+snippet/     lens.js 采集脚本
+dashboard/   看板前端（原生 HTML/CSS/JS）
+demo_site/   演示站点
+scripts/     run.py 命令行入口
+tests/       单元测试与端到端测试
+docs/        文档索引、架构、采集协议、指标口径、design/ 设计文档
+```
+
+## 测试
+
+```bash
+python scripts/run.py test
+```
+
+CI 配置见 `.github/workflows/ci.yml`。
+
+## 数据说明
+
+- 所有分析数据均由本项目的演示站点与合成器自行产生，不上传任何外部服务。
+- 不采集第三方站点数据，不包含任何个人数据。
+- 看板与采集服务默认只监听 `127.0.0.1`。
+
+## 许可
+
+[MIT](LICENSE)

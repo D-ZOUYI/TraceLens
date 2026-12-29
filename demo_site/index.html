@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TraceLens Demo · 首页</title>
+  <link rel="stylesheet" href="/demo.css">
+</head>
+<body>
+<header>
+  <a class="logo" href="/">TraceLens Demo</a>
+  <nav>
+    <a href="/">首页</a>
+    <a href="/features.html">功能</a>
+    <a href="/pricing.html">定价</a>
+    <a href="/blog.html">博客</a>
+  </nav>
+</header>
+<main>
+  <h1>用数据理解每一次访问</h1>
+  <p>这是一个用于验证采集脚本的多页演示站点。从不同渠道入口进入定价页并完成注册，就能在 TraceLens 看板里看到实时事件、转化漏斗与归因解释。</p>
+  <div class="links">
+    <a href="/pricing.html?utm_source=xiaohongshu&utm_medium=social&utm_campaign=xiaohongshu_note" data-track="entry_xhs">从小红书进入定价页</a>
+    <a href="/pricing.html?utm_source=google&utm_medium=organic" data-track="entry_google">从 Google 进入定价页</a>
+    <a href="/pricing.html?utm_source=email&utm_medium=email&utm_campaign=weekly_digest" data-track="entry_email">从邮件进入定价页</a>
+    <a href="/pricing.html" data-track="entry_direct">直接进入定价页（Direct）</a>
+  </div>
+  <h2>怎么体验</h2>
+  <p>选择上面的任意一个渠道进入定价页，点击「立即注册」，然后在注册成功页点击「去结算」。每一步都会被 lens.js 采集并上报到本机采集服务。</p>
+  <div class="spacer"></div>
+  <p>滚动到这里会触发 scroll 事件（滚动深度 90%），可在看板实时页看到。</p>
+</main>
+<footer>TraceLens demo site · 仅用于本地演示</footer>
+<script src="/config.js"></script>
+<script src="/lens.js"></script>
+</body>
+</html>

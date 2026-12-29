@@ -1,0 +1,8 @@
+# 文档索引
+
+| 文档 | 内容 |
+| --- | --- |
+| [architecture.md](architecture.md) | 数据流、模块职责、端口 |
+| [protocol.md](protocol.md) | TraceLens 采集协议 v1（参数、事件、身份与会话、传输、存储） |
+| [metric-definitions.md](metric-definitions.md) | 指标口径、漏斗、周留存、归因模型与解释器规则 |
+| [design/design.md](design/design.md) | 产品设计文档（定位、架构、创新点、交付标准与验收） |
