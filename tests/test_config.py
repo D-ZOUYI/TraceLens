@@ -184,5 +184,17 @@ class ConfigServerTest(unittest.TestCase):
         self.assertEqual(after_reset, before_conv)
 
 
+    def test_templates_endpoint(self):
+        status, data = self._json("/api/config/templates")
+        self.assertEqual(status, 200)
+        tpls = data["templates"]
+        self.assertEqual([t["key"] for t in tpls],
+                         ["registration", "content_to_purchase", "default_registration"])
+        for tpl in tpls:
+            self.assertTrue(tpl["name"])
+            config.validate_funnel_steps(tpl["funnel_steps"])
+            config.validate_conversion_events(tpl["conversion_events"])
+
+
 if __name__ == "__main__":
     unittest.main()

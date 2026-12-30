@@ -53,6 +53,7 @@ class AssetsTest(unittest.TestCase):
         self.assertIn("id=\"cfg-save\"", body)
         self.assertIn("id=\"cfg-steps\"", body)
         self.assertIn('<select id="attr-event"></select>', body)
+        self.assertIn("id=\"cfg-templates\"", body)
 
     def test_config_and_snippet(self):
         cfg = self._get(self.demo_base + "/config.js")

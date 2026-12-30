@@ -262,6 +262,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(quality.quality_report(conn, q.get("from"), q.get("to"), tz))
             elif path == "/api/config":
                 self._json(config.get_config(conn))
+            elif path == "/api/config/templates":
+                self._json({"templates": config.EXAMPLE_TEMPLATES})
             elif path == "/api/definitions":
                 cfg = config.get_config(conn)
                 self._json({

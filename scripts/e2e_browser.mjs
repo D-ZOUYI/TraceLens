@@ -187,6 +187,21 @@ async function main() {
     await sleep(600);
     const aText = await evaluate(`document.querySelector('#tab-attribution').innerText`);
     check("dashboard attribution tab renders", aText.includes("归因对比解释器") && aText.includes("模型并排对比"));
+
+    // --- Example templates: fill + save + behavior title follows ---
+    await evaluate(`document.querySelector('[data-tab="data"]').click()`);
+    await sleep(900);
+    const tplCount = await evaluate(`document.querySelectorAll('#cfg-templates .tpl-btn').length`);
+    check("config templates rendered", tplCount >= 3, `templates=${tplCount}`);
+    await evaluate(`document.querySelector('#cfg-templates .tpl-btn[data-tpl="registration"]').click()`);
+    await sleep(200);
+    await evaluate(`document.querySelector('#cfg-save').click()`);
+    const savedOk = await waitUntil(`document.querySelector('#cfg-msg').innerText.includes("已保存并重建")`, 8000);
+    check("template apply + save succeeds", savedOk, await evaluate(`document.querySelector('#cfg-msg').innerText`));
+    await evaluate(`document.querySelector('[data-tab="behavior"]').click()`);
+    await sleep(900);
+    const behTitle = await evaluate(`document.querySelector('#beh-funnel-title').innerText`);
+    check("behavior funnel title follows template", behTitle.includes("新客首访 → 注册转化"), behTitle);
     try { await Promise.race([cdp.send("Browser.close"), sleep(500)]); } catch (e) {}
     cdp.close();
   } finally {

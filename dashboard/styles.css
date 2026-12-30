@@ -59,3 +59,6 @@ table.cohort td:first-child, table.cohort td:nth-child(2) { text-align: left; }
 .cfg-step label { display: flex; align-items: center; gap: 4px; }
 .cfg-step-no { width: 20px; color: var(--muted); }
 .cfg-step button.danger { background: var(--red); color: #fff; border: 0; border-radius: 6px; padding: 4px 8px; cursor: pointer; }
+
+.tpl-btn { background: var(--blue); color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+.tpl-btn:hover { opacity: .9; }

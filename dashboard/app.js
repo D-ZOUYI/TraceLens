@@ -196,6 +196,7 @@
   }
 
   let cfgSteps = [];
+  let cfgTemplates = [];
   function renderConfig(cfg) {
     $("#cfg-conversions").value = (cfg.conversion_events || []).join(", ");
     $("#cfg-title").value = cfg.funnel_title || "";
@@ -264,10 +265,24 @@
     return data;
   }
 
+  function renderConfigTemplates() {
+    $("#cfg-templates").innerHTML = `<span class="muted">示例模板（点一下填入表单，再点「保存并重建」）：</span>` +
+      cfgTemplates.map((tpl) => `<button type="button" class="tpl-btn" data-tpl="${esc(tpl.key)}" title="${esc(tpl.description || "")}">${esc(tpl.name)}</button>`).join("");
+  }
+  function fillTemplate(key) {
+    const tpl = cfgTemplates.find((t) => t.key === key);
+    if (!tpl) return;
+    renderConfig({ funnel_title: tpl.funnel_title, funnel_steps: tpl.funnel_steps, conversion_events: tpl.conversion_events });
+    $("#cfg-msg").textContent = `已填入示例「${tpl.name}」：${tpl.description || ""}。可以按需要改一改，然后点「保存并重建」。`;
+  }
+
   async function loadData() {
-    const [st, defs, ev, cfg] = await Promise.all([
-      api("/api/status"), api("/api/definitions"), api("/api/events?limit=50"), api("/api/config")
+    const [st, defs, ev, cfg, tpl] = await Promise.all([
+      api("/api/status"), api("/api/definitions"), api("/api/events?limit=50"), api("/api/config"),
+      api("/api/config/templates")
     ]);
+    cfgTemplates = tpl.templates || [];
+    renderConfigTemplates();
     renderConfig(cfg);
     $("#data-status").textContent =
       `事件总数 ${fmt(st.total)}（实时 ${fmt(st.live)}，合成 ${fmt(st.simulated)}）· 日期范围 ${st.min_date || "-"} ~ ${st.max_date || "-"}`;
@@ -295,6 +310,11 @@
   }
   document.addEventListener("DOMContentLoaded", () => {
     $$("#tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+    $("#cfg-templates").addEventListener("click", (ev) => {
+      const btn = ev.target.closest(".tpl-btn");
+      if (!btn) return;
+      fillTemplate(btn.dataset.tpl);
+    });
     $("#cfg-add-step").addEventListener("click", () => {
       syncCfgStepsFromDom();
       cfgSteps.push({ label: "", event: "", page_path: "", params: "" });

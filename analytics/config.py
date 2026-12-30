@@ -166,3 +166,41 @@ def metric_definitions(conn):
         "source": "可在「数据与口径」页的漏斗与转化配置中修改",
     })
     return out
+
+
+EXAMPLE_TEMPLATES = [
+    {
+        "key": "registration",
+        "name": "新客首访 → 注册转化",
+        "description": "首页 → 定价页 → 点击注册按钮 → 完成注册（转化事件：signup）",
+        "funnel_title": "新客首访 → 注册转化",
+        "funnel_steps": [
+            {"label": "进入首页", "event": "page_view", "page_path": "/"},
+            {"label": "浏览定价页", "event": "page_view", "page_path": "/pricing"},
+            {"label": "点击注册按钮", "event": "click", "params": {"link_id": "signup_cta"}},
+            {"label": "完成注册", "event": "signup"},
+        ],
+        "conversion_events": ["signup"],
+    },
+    {
+        "key": "content_to_purchase",
+        "name": "内容种草 → 付费转化",
+        "description": "逛博客 → 看定价页 → 点击注册 → 完成支付（转化事件：purchase）",
+        "funnel_title": "内容种草 → 付费转化",
+        "funnel_steps": [
+            {"label": "逛博客", "event": "page_view", "page_path": "/blog"},
+            {"label": "看定价", "event": "page_view", "page_path": "/pricing"},
+            {"label": "点击注册", "event": "click", "params": {"link_id": "signup_cta"}},
+            {"label": "完成支付", "event": "purchase"},
+        ],
+        "conversion_events": ["purchase"],
+    },
+    {
+        "key": "default_registration",
+        "name": "默认：注册漏斗",
+        "description": "访问定价页 → 点击注册按钮 → 完成注册（转化事件：signup、purchase）",
+        "funnel_title": "访问定价页 → 点击注册按钮 → 完成注册",
+        "funnel_steps": default_funnel_steps(),
+        "conversion_events": ["signup", "purchase"],
+    },
+]
