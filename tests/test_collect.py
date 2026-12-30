@@ -183,3 +183,15 @@ class ParseCollectHardeningTest(unittest.TestCase):
         e = parse_collect("cid=WL1.1.1&dl=http%3A%2F%2Fh%2Ffrom-dl&ep.page_path=%2Ffrom-ep", "")
         self.assertEqual(e["page_path"], "/from-ep")
         self.assertNotIn("page_path", e["params"])
+
+
+class ParseCollectEventIdTest(unittest.TestCase):
+    def test_event_id_from_eid(self):
+        e = parse_collect("cid=WL1.1.1&eid=abc-123", "")
+        self.assertEqual(e["event_id"], "abc-123")
+        self.assertNotIn("eid", e["params"])
+
+    def test_event_id_missing_and_truncated(self):
+        self.assertIsNone(parse_collect("cid=WL1.1.1", "")["event_id"])
+        long = parse_collect("cid=WL1.1.1&eid=" + "x" * 100, "")
+        self.assertEqual(len(long["event_id"]), 64)

@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import store
 from .collect import parse_collect
-from analytics import attribution, definitions, metrics
+from analytics import attribution, definitions, metrics, quality, session_store
 from simulator.generate import generate_events
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -22,7 +22,7 @@ MAX_DRAIN_BYTES = 8 * MAX_BODY_BYTES
 DRAIN_CHUNK = 65536
 
 # Endpoints whose `from`/`to` query params must be valid YYYY-MM-DD dates.
-DATE_ENDPOINTS = ("/api/overview", "/api/acquisition", "/api/behavior", "/api/attribution")
+DATE_ENDPOINTS = ("/api/overview", "/api/acquisition", "/api/behavior", "/api/attribution", "/api/quality")
 
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -33,10 +33,19 @@ CONTENT_TYPES = {
 }
 
 
+def _pct_change(prev, cur):
+    if cur is None:
+        return None
+    if not prev:
+        return None if not cur else 100.0
+    return round((cur - prev) / prev * 100, 1)
+
+
 class ApiHandler(BaseHTTPRequestHandler):
     db_path = None
     demo_port = 8788
-    server_version = "TraceLens/0.1"
+    tz = "UTC"
+    server_version = "TraceLens/0.2"
 
     def log_message(self, fmt, *args):
         pass
@@ -64,7 +73,6 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _error(self, status, message):
-        """Send a JSON error unless a response has already started."""
         if not self._responded:
             self._json({"error": message}, status)
 
@@ -103,31 +111,59 @@ class ApiHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self._no_content()
 
-    def _insert(self, event):
-        """Store one collect event; return None on success or an error message."""
-        if not event["client_id"]:
-            return "missing cid"
-        if not event.get("session_id"):
-            event["session_id"] = None
+    def _bump(self, *names):
         conn = self._connect()
         try:
-            store.insert_event(conn, event)
+            for name in names:
+                store.bump_counter(conn, name)
             conn.commit()
         finally:
             conn.close()
-        return None
+
+    def _insert(self, event, user_agent=""):
+        """Store one live event idempotently and update derived tables."""
+        if not event.get("session_id"):
+            event["session_id"] = None
+        event["user_agent"] = (user_agent or "")[:500] or None
+        conn = self._connect()
+        try:
+            inserted = store.insert_event(conn, event)
+            store.bump_counter(conn, "received")
+            store.bump_counter(conn, "inserted" if inserted else "duplicate")
+            conn.commit()
+            if inserted:
+                # Authoritative sessionization: rebuild this client only, then
+                # refresh the affected local dates (late/out-of-order safe).
+                try:
+                    session_store.rebuild_sessions(conn, event["client_id"])
+                    dates = {session_store.local_date(event["event_ts"], self.tz)}
+                    for r in conn.execute(
+                        "SELECT start_ts FROM sessions WHERE client_id = ?", (event["client_id"],)
+                    ).fetchall():
+                        dates.add(session_store.local_date(r["start_ts"], self.tz))
+                    session_store.refresh_rollups(conn, self.tz, dates=dates)
+                except Exception:
+                    # Raw event is stored; derived tables self-heal on next ensure_rollups.
+                    pass
+        finally:
+            conn.close()
 
     def _handle_collect(self, query_string, body):
         try:
-            error = self._insert(parse_collect(query_string, body))
+            event = parse_collect(query_string, body)
         except Exception:
-            error = "bad request"
-        if error == "missing cid":
-            self._json({"error": "missing cid"}, 400)
-        elif error:
+            event = None
+        if event is None or not event["client_id"]:
+            self._bump("received", "rejected")
+            self._json({"error": "bad request" if event is None else "missing cid"}, 400)
+            return
+        try:
+            self._insert(event, self.headers.get("User-Agent") or "")
+        except Exception:
+            self._bump("received", "rejected")
             self._json({"error": "bad request"}, 400)
-        else:
-            self._no_content()
+            return
+        self._no_content()
 
     def do_GET(self):
         parts = urlsplit(self.path)
@@ -158,23 +194,72 @@ class ApiHandler(BaseHTTPRequestHandler):
         except Exception:
             self._error(500, "internal error")
 
+    @staticmethod
+    def _attribution_events(conn):
+        """Build minimal input for attribution from authoritative sessions + conversion events."""
+        conversions = conn.execute(
+            "SELECT e.client_id, e.event_ts, e.event_name, e.source, s.session_id "
+            "FROM events e JOIN sessions s ON s.client_id = e.client_id "
+            "AND e.event_ts >= s.start_ts AND e.event_ts <= s.end_ts "
+            "WHERE e.event_name IN ('signup', 'purchase')"
+        ).fetchall()
+        if not conversions:
+            return []
+        clients = sorted({r["client_id"] for r in conversions})
+        placeholders = ",".join("?" for _ in clients)
+        events = []
+        for r in conn.execute(
+            "SELECT client_id, session_id, start_ts, source, medium, campaign FROM sessions "
+            f"WHERE client_id IN ({placeholders})", clients
+        ).fetchall():
+            events.append({
+                "client_id": r["client_id"], "session_id": r["session_id"], "event_ts": r["start_ts"],
+                "event_name": "__session__", "source": r["source"], "medium": r["medium"],
+                "campaign": r["campaign"],
+            })
+        for r in conversions:
+            events.append({
+                "client_id": r["client_id"], "session_id": r["session_id"], "event_ts": r["event_ts"],
+                "event_name": r["event_name"], "source": r["source"], "medium": "(none)", "campaign": "",
+            })
+        return events
+
+    def _maybe_compare(self, q, fn):
+        result = fn(q.get("from"), q.get("to"))
+        if q.get("compare") == "prev":
+            prev_from, prev_to = metrics.previous_range(result["range"]["from"], result["range"]["to"])
+            previous = fn(prev_from, prev_to)
+            result["previous"] = {"range": previous["range"], "kpis": previous.get("kpis")}
+            if "kpis" in result and "kpis" in previous:
+                result["deltas"] = {
+                    key: _pct_change(previous["kpis"].get(key), result["kpis"].get(key))
+                    for key in result["kpis"]
+                }
+        return result
+
     def _api_get_inner(self, path, q):
         if path in DATE_ENDPOINTS:
             self._check_dates(q.get("from"), q.get("to"))
         conn = self._connect()
         try:
+            tz = self.tz
             if path == "/api/status":
-                self._json(metrics.status(conn))
+                self._json(metrics.status(conn, tz))
             elif path == "/api/overview":
-                self._json(metrics.overview(conn, q.get("from"), q.get("to")))
+                self._json(self._maybe_compare(
+                    q, lambda f, t: metrics.overview(conn, f, t, tz)))
             elif path == "/api/realtime":
                 self._json(metrics.realtime(conn, self._int_param(q, "window", 30, 1, 1440)))
             elif path == "/api/acquisition":
-                self._json(metrics.acquisition(conn, q.get("from"), q.get("to")))
+                self._json(self._maybe_compare(
+                    q, lambda f, t: metrics.acquisition(conn, f, t, tz)))
             elif path == "/api/behavior":
-                self._json(metrics.behavior(conn, q.get("from"), q.get("to")))
+                self._json(self._maybe_compare(
+                    q, lambda f, t: metrics.behavior(conn, f, t, tz)))
             elif path == "/api/retention":
-                self._json(metrics.retention(conn, self._int_param(q, "weeks", 8, 1, 52)))
+                self._json(metrics.retention(conn, self._int_param(q, "weeks", 8, 1, 52), tz))
+            elif path == "/api/quality":
+                self._json(quality.quality_report(conn, q.get("from"), q.get("to"), tz))
             elif path == "/api/definitions":
                 self._json({
                     "metrics": definitions.METRIC_DEFINITIONS,
@@ -185,10 +270,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json({"events": metrics.raw_events(conn, self._int_param(q, "limit", 100, 1, 1000))})
             elif path == "/api/attribution":
                 half_life = self._half_life_param(q)
-                from_date, to_date, start_ms, end_ms = metrics.resolve_range(conn, q.get("from"), q.get("to"))
-                rows = conn.execute("SELECT * FROM events ORDER BY event_ts").fetchall()
+                from_date, to_date, start_ms, end_ms = metrics.resolve_range(
+                    conn, q.get("from"), q.get("to"), tz_name=tz)
+                session_store.ensure_rollups(conn, tz)
+                events = self._attribution_events(conn)
                 result = attribution.compute_attribution(
-                    [dict(r) for r in rows],
+                    events,
                     conversion_event=q.get("event") or "signup",
                     from_ms=start_ms,
                     to_ms=end_ms,
@@ -196,6 +283,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                     include_direct=q.get("include_direct", "1").lower() not in ("0", "false", "no"),
                 )
                 result["range"] = {"from": from_date, "to": to_date}
+                result["timezone"] = tz
                 self._json(result)
             else:
                 self._json({"error": "not found"}, 404)
@@ -228,7 +316,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         for name, value in (("from", from_date), ("to", to_date)):
             if value:
                 try:
-                    metrics.date_to_ms(value)
+                    metrics.date_to_ms(value, self.tz)
                 except (TypeError, ValueError):
                     raise ValueError(f"invalid {name} date (expected YYYY-MM-DD)")
 
@@ -250,7 +338,6 @@ class ApiHandler(BaseHTTPRequestHandler):
         return length if length >= 0 else None
 
     def _discard_body(self, length):
-        """Drain an oversized request body so the client receives the 413 cleanly."""
         if length > MAX_DRAIN_BYTES:
             self.close_connection = True
             return
@@ -294,6 +381,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                     store.clear_events(conn, "simulated")
                     events = generate_events(weeks=weeks, seed=seed)
                     store.insert_events(conn, events)
+                    session_store.rebuild_sessions(conn)
+                    session_store.refresh_rollups(conn, self.tz)
                 finally:
                     conn.close()
             except Exception:
@@ -313,6 +402,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 conn = self._connect()
                 try:
                     store.clear_events(conn)
+                    session_store.clear_derived(conn)
+                    store.reset_counters(conn)
+                    conn.commit()
                 finally:
                     conn.close()
             except Exception:
@@ -341,8 +433,18 @@ class DemoHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    CLEAN_ROUTES = {
+        "/features": "features.html", "/pricing": "pricing.html", "/blog": "blog.html",
+        "/signup-success": "signup-success.html", "/checkout-success": "checkout-success.html",
+    }
+
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path in self.CLEAN_ROUTES:
+            target = Path(self.directory) / self.CLEAN_ROUTES[path]
+            if target.is_file():
+                self._text(target.read_text(encoding="utf-8"), "text/html; charset=utf-8")
+                return
         if path == "/config.js":
             cfg = {"endpoint": f"http://127.0.0.1:{self.api_port}/g/collect",
                    "site": "WL-DEMO", "region": "CN"}
@@ -360,11 +462,14 @@ class DemoHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
 
-def create_servers(db_path=None, port=8787, demo_port=8788):
+def create_servers(db_path=None, port=8787, demo_port=8788, tz="UTC"):
+    session_store.get_zone(tz)  # validate timezone name early
     conn = store.connect(db_path)
     store.init_db(conn)
+    session_store.ensure_rollups(conn, tz)
     conn.close()
-    api_cls = type("BoundApiHandler", (ApiHandler,), {"db_path": db_path, "demo_port": demo_port})
+    api_cls = type("BoundApiHandler", (ApiHandler,),
+                   {"db_path": db_path, "demo_port": demo_port, "tz": tz})
     api_server = ThreadingHTTPServer(("127.0.0.1", port), api_cls)
     demo_cls = type("BoundDemoHandler", (DemoHandler,),
                     {"api_port": api_server.server_address[1]})
@@ -373,13 +478,13 @@ def create_servers(db_path=None, port=8787, demo_port=8788):
     return api_server, demo_server
 
 
-def serve(db_path=None, port=8787, demo_port=8788, open_browser=False):
-    api_server, demo_server = create_servers(db_path, port, demo_port)
+def serve(db_path=None, port=8787, demo_port=8788, open_browser=False, tz="UTC"):
+    api_server, demo_server = create_servers(db_path, port, demo_port, tz=tz)
     api_port = api_server.server_address[1]
     demo_port = demo_server.server_address[1]
     demo_thread = threading.Thread(target=demo_server.serve_forever, daemon=True)
     demo_thread.start()
-    print(f"TraceLens 看板: http://127.0.0.1:{api_port}/")
+    print(f"TraceLens 看板: http://127.0.0.1:{api_port}/  (时区 {tz})")
     print(f"演示站点: http://127.0.0.1:{demo_port}/")
     if open_browser:
         webbrowser.open(f"http://127.0.0.1:{api_port}/")

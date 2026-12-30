@@ -16,6 +16,7 @@
     <button data-tab="behavior">行为</button>
     <button data-tab="retention">留存</button>
     <button data-tab="attribution">归因对比</button>
+    <button data-tab="quality">数据质量</button>
     <button data-tab="data">数据与口径</button>
   </nav>
   <div class="range">
@@ -75,6 +76,15 @@
       <div class="panel"><h3>差异排行（最大占比差 pp）</h3><div id="attr-bars"></div></div>
       <div class="panel"><h3>触点位置分布</h3><div id="attr-position"></div></div>
     </div>
+  </section>
+  <section id="tab-quality" class="tab">
+    <h2>数据质量</h2>
+    <div id="q-cards" class="kpis"></div>
+    <div class="grid2">
+      <div class="panel"><h3>采集守恒</h3><div id="q-ingest"></div></div>
+      <div class="panel"><h3>事件与会话质量</h3><div id="q-detail"></div></div>
+    </div>
+    <div class="panel"><h3>口径</h3><p class="muted">缺失字段率按 live 事件统计；到达延迟 = 服务端接收时间 − 事件时间；机器人按 User-Agent 关键词标记；会话分歧 = 客户端会话提示与服务端权威会话化不一致的会话数（标记但计入）。</p></div>
   </section>
   <section id="tab-data" class="tab">
     <h2>数据与口径</h2>

@@ -32,18 +32,20 @@ class AssetsTest(unittest.TestCase):
             return resp.read().decode("utf-8")
 
     def test_demo_pages_include_lens_and_track_calls(self):
-        for page in ["/", "/features.html", "/pricing.html", "/blog.html",
+        for page in ["/", "/features", "/pricing", "/blog",
+                     "/signup-success", "/checkout-success",
+                     "/features.html", "/pricing.html", "/blog.html",
                      "/signup-success.html", "/checkout-success.html"]:
             body = self._get(self.demo_base + page)
             self.assertIn("/config.js", body, page)
             self.assertIn("/lens.js", body, page)
-        self.assertIn('data-track="signup_cta"', self._get(self.demo_base + "/pricing.html"))
-        self.assertIn('lens.track("signup"', self._get(self.demo_base + "/signup-success.html"))
-        self.assertIn('lens.track("purchase"', self._get(self.demo_base + "/checkout-success.html"))
+        self.assertIn('data-track="signup_cta"', self._get(self.demo_base + "/pricing"))
+        self.assertIn('lens.track("signup"', self._get(self.demo_base + "/signup-success"))
+        self.assertIn('lens.track("purchase"', self._get(self.demo_base + "/checkout-success"))
 
     def test_dashboard_contains_tabs_and_attribution_view(self):
         body = self._get(self.base + "/")
-        for tab in ["概览", "实时", "获客", "行为", "留存", "归因对比", "数据与口径"]:
+        for tab in ["概览", "实时", "获客", "行为", "留存", "归因对比", "数据质量", "数据与口径"]:
             self.assertIn(tab, body)
         self.assertIn("/api/attribution", self._get(self.base + "/app.js"))
 
@@ -54,6 +56,17 @@ class AssetsTest(unittest.TestCase):
         self.assertIn("sendBeacon", js)
         self.assertIn("WL1.", js)
         self.assertIn("_wl", js)
+        self.assertIn("eid", js)
+        self.assertIn("_wl_queue", js)
+        self.assertIn("online", js)
+
+    def test_basic_accessibility(self):
+        html = self._get(self.base + "/")
+        self.assertIn('<html lang="zh-CN">', html)
+        self.assertGreaterEqual(html.count("<label"), 4)
+        for page in ["/", "/pricing", "/signup-success"]:
+            body = self._get(self.demo_base + page)
+            self.assertIn('<html lang="zh-CN">', body)
 
 
 if __name__ == "__main__":

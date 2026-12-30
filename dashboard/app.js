@@ -70,14 +70,19 @@
   }
 
   async function loadOverview() {
-    const d = await api("/api/overview?" + qs(rangeParams()));
-    $("#ov-range").textContent = `${d.range.from} ~ ${d.range.to}`;
+    const d = await api("/api/overview?" + qs(Object.assign({ compare: "prev" }, rangeParams())));
+    $("#ov-range").textContent = `${d.range.from} ~ ${d.range.to}${d.timezone ? " · " + d.timezone : ""}`;
     const k = d.kpis;
-    $("#ov-kpis").innerHTML = [
-      ["PV", fmt(k.pv)], ["UV", fmt(k.uv)], ["会话", fmt(k.sessions)],
-      ["转化事件", fmt(k.conversions)], ["转化率", pct(k.conversion_rate)],
-      ["互动会话", fmt(k.engaged_sessions)], ["互动率", pct(k.engagement_rate)]
-    ].map(([n, v]) => `<div class="kpi"><div class="kpi-name">${n}</div><div class="kpi-val">${v}</div></div>`).join("");
+    const cards = [
+      ["pv", "PV", fmt(k.pv)], ["uv", "UV", fmt(k.uv)], ["sessions", "会话", fmt(k.sessions)],
+      ["conversions", "转化事件", fmt(k.conversions)], ["conversion_rate", "转化率", pct(k.conversion_rate)],
+      ["engaged_sessions", "互动会话", fmt(k.engaged_sessions)], ["engagement_rate", "互动率", pct(k.engagement_rate)]
+    ];
+    $("#ov-kpis").innerHTML = cards.map(([key, n, v]) => {
+      const dv = d.deltas ? d.deltas[key] : null;
+      const delta = dv == null ? "" : `<div class="kpi-delta ${dv >= 0 ? "up" : "down"}">${dv >= 0 ? "▲" : "▼"} ${Math.abs(dv).toFixed(1)}% 较上期</div>`;
+      return `<div class="kpi"><div class="kpi-name">${n}</div><div class="kpi-val">${v}</div>${delta}</div>`;
+    }).join("");
     lineChart($("#ov-chart"), d.trend.map((t) => t.date), [
       { name: "PV", color: COLORS.pv, values: d.trend.map((t) => t.pv) },
       { name: "会话", color: COLORS.sessions, values: d.trend.map((t) => t.sessions) },
@@ -156,6 +161,38 @@
       d.channels.map((c) => [c.channel, pct(c.position.first * 100), pct(c.position.middle * 100), pct(c.position.last * 100), fmt(c.position.total)]));
   }
 
+  async function loadQuality() {
+    const d = await api("/api/quality?" + qs(rangeParams()));
+    const ing = d.ingestion, ev = d.events, cs = d.clock_skew, se = d.sessions;
+    const cards = [
+      ["缺失 sid 率", pct(ev.missing_sid_rate)],
+      ["缺失字段率", pct(ev.missing_param_rate)],
+      ["机器人疑似率", pct(ev.bot_suspect_rate)],
+      ["到达延迟 p50", fmt(cs.p50_ms) + " ms"],
+      ["到达延迟 p95", fmt(cs.p95_ms) + " ms"],
+      ["延迟 > 5 分钟", pct(cs.gt_5min_rate)],
+      ["会话分歧率", pct(se.sid_mismatch_rate)],
+      ["重复事件", fmt(ing.duplicates)]
+    ];
+    $("#q-cards").innerHTML = cards.map(([n, v]) => `<div class="kpi"><div class="kpi-name">${n}</div><div class="kpi-val">${v}</div></div>`).join("");
+    $("#q-ingest").innerHTML = table(["指标", "值"], [
+      ["接收请求", fmt(ing.received)], ["入库事件", fmt(ing.inserted)],
+      ["重复忽略", fmt(ing.duplicates)], ["拒绝", fmt(ing.rejected)],
+      ["守恒（接收 = 入库 + 重复 + 拒绝）", ing.conservation_ok ? "通过" : "不一致"]
+    ]);
+    $("#q-detail").innerHTML = table(["指标", "值"], [
+      ["时间范围 live 事件", fmt(ev.live_in_range)],
+      ["缺失 sid", pct(ev.missing_sid_rate)],
+      ["缺失参数（来源/路径/设备/地区）", pct(ev.missing_param_rate)],
+      ["机器人疑似（UA）", pct(ev.bot_suspect_rate)],
+      ["到达延迟样本数", fmt(cs.samples)],
+      ["到达延迟 p50 / p95 (ms)", `${fmt(cs.p50_ms)} / ${fmt(cs.p95_ms)}`],
+      ["延迟 > 5 分钟占比", pct(cs.gt_5min_rate)],
+      ["权威会话数", fmt(se.total)],
+      ["会话分歧数 / 率", `${fmt(se.sid_mismatch)} / ${pct(se.sid_mismatch_rate)}`]
+    ]);
+  }
+
   async function loadData() {
     const [st, defs, ev] = await Promise.all([
       api("/api/status"), api("/api/definitions"), api("/api/events?limit=50")
@@ -173,7 +210,8 @@
 
   const loaders = {
     overview: loadOverview, realtime: loadRealtime, acquisition: loadAcquisition,
-    behavior: loadBehavior, retention: loadRetention, attribution: loadAttribution, data: loadData
+    behavior: loadBehavior, retention: loadRetention, attribution: loadAttribution,
+    quality: loadQuality, data: loadData
   };
   async function showTab(name) {
     state.tab = name;

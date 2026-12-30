@@ -98,10 +98,12 @@ def normalize(raw):
     params = {k: v for k, v in ep.items() if k not in PROMOTED_EP_KEYS}
     engagement = parse_int(raw.get("_et"), 0) or parse_int(ep.get("engagement_time_msec"), 0)
     engagement = max(0, min(engagement, MAX_ENGAGEMENT_MSEC))
+    event_id = (raw.get("eid") or "").strip()[:64] or None
     event = {
         "event_name": en,
         "client_id": raw.get("cid") or "",
         "session_id": raw.get("sid"),
+        "event_id": _clean_str(event_id) if event_id else None,
         "event_ts": event_ts,
         "page_path": page_path,
         "page_title": raw.get("dt") or ep.get("page_title") or "",

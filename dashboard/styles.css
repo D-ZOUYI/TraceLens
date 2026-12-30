@@ -50,3 +50,7 @@ table.cohort td:first-child, table.cohort td:nth-child(2) { text-align: left; }
 .funnel-head span { color: var(--muted); }
 .funnel-bar { background: #eef2f7; border-radius: 4px; height: 16px; overflow: hidden; }
 .funnel-bar span { display: block; height: 100%; background: var(--teal); }
+
+.kpi-delta { font-size: 11px; margin-top: 2px; color: var(--muted); }
+.kpi-delta.up { color: #16a34a; }
+.kpi-delta.down { color: #dc2626; }

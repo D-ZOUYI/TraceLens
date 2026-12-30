@@ -2,6 +2,25 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
 
+## [0.2.0] - 2026-12-30
+
+### Added
+
+- 事件幂等：`eid` 事件 ID 唯一约束，重复上报幂等忽略并计入质量统计。
+- 服务端权威会话化：派生表 `sessions` 从原始事件重建（按 client 增量、迟到/乱序安全），分析口径统一读取。
+- 物化日汇总 `daily_rollups` 与缓存计数；`scripts/benchmark.py` 与 `docs/performance.md`。
+- 站点时区（`--tz` / `TRACELENS_TZ`，默认 UTC）：业务日、周 cohort、归因窗口按本地时区计算。
+- 对比期：`/api/overview|acquisition|behavior?compare=prev`，概览页展示较上期变化率。
+- 数据质量：`/api/quality` 与看板「数据质量」页（采集守恒、缺失率、到达延迟、机器人标记、会话分歧）。
+- 采集可靠性：`lens.js` 生成 `eid`，`sendBeacon` 被拒或离线时写入本地队列（上限 50）并在上线后重试。
+- 演示站点统一无后缀路径（`/pricing`、`/signup-success` 等）。
+- 真实浏览器端到端脚本 `scripts/e2e_browser.mjs`（headless Chrome/Edge CDP）。
+
+### Changed
+
+- 指标与会话查询改为读取派生表；SQLite 启用 `temp_store=MEMORY`、缓存与 mmap 提速。
+- 新增 `run.py rebuild` 命令；`simulate` / `reset` 同步维护派生表与计数器。
+
 ## [0.1.0] - 2026-12-29
 
 ### Added

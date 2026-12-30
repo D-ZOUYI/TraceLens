@@ -22,6 +22,7 @@
 | `tid` | 站点标识 | 如 `WL-DEMO` |
 | `cid` | 访客匿名 ID | `WL1.<random>.<unix秒>`，见第 3 节 |
 | `sid` | 会话 ID | 会话开始 Unix 秒字符串 |
+| `eid` | 事件唯一 ID | 客户端生成（UUID），服务端按此幂等去重；重复上报不会重复入库 |
 | `en` | 事件名 | 缺省为 `page_view` |
 | `dl` | 页面 URL | 用于解析 `page_path` |
 | `dt` | 页面标题 | |
@@ -84,7 +85,7 @@ window.lens.send("custom_event", { key: "value" }, 0);   // name, params, engage
 1. 若 `navigator.sendBeacon` 存在，调用 `sendBeacon(endpoint, new Blob([body], {type: "text/plain;charset=UTF-8"}))`，`body` 为 `encodeURIComponent` 之后的 `key=value&...` 表单串。
 2. `sendBeacon` 不存在或抛异常时，降级为 `fetch(endpoint + "?" + body, {method: "GET", mode: "no-cors", keepalive: true})`。
 
-设计取舍：优先 `sendBeacon` 是为了在页面卸载/隐藏时不丢事件；不检查其返回值（返回 `false` 时不再重试），避免重复上报。
+设计取舍：优先 `sendBeacon` 是为了在页面卸载/隐藏时不丢事件。`sendBeacon` 返回 `false`/抛异常，或浏览器离线（`navigator.onLine === false`）时，把同一事件体（同一个 `eid`）写入 `localStorage["_wl_queue"]`（最多保留 50 条），在下次页面加载或 `online` 事件时重试；由于服务端按 `eid` 幂等去重，重试不会造成重复计数。
 
 ## 6. 存储模型
 
@@ -92,7 +93,7 @@ SQLite 表 `events`（`collector/store.py`）：
 
 `id`、`received_at`（服务端 UTC ISO 时间）、`source_type`（`live` / `simulated`）、`event_name`、`client_id`、`session_id`、`event_ts`、`page_path`、`page_title`、`referrer`、`source`、`medium`、`campaign`、`landing_page`、`device`、`browser`、`os`、`region`、`engagement_time_msec`、`params`（JSON 文本）。
 
-索引：`event_ts`、`client_id`、`event_name`、`source_type`。指标口径见 [metric-definitions.md](metric-definitions.md)。
+索引：`event_ts`、`client_id`、`event_name`、`source_type`、`(event_name, event_ts, page_path, client_id)`、`(event_ts, event_name, client_id)`、`(source_type, event_ts)`；`event_id` 上有部分唯一索引（非空时唯一）。原始事件是唯一事实来源；`sessions` 与 `daily_rollups` 是可由原始事件完整重建的派生表。`user_agent` 列由采集服务从 HTTP 请求头写入（不取自上报体），用于机器人标记。指标口径见 [metric-definitions.md](metric-definitions.md)。
 
 ## 7. 版本
 

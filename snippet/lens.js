@@ -5,7 +5,15 @@
   var site = cfg.site || "WL-DEMO";
   var region = cfg.region || "CN";
   var SESSION_TIMEOUT_MS = 30 * 60 * 1000;
+  var QUEUE_KEY = "_wl_queue";
+  var QUEUE_MAX = 50;
 
+  function newEventId() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+    } catch (e) {}
+    return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12) + "-" + Math.random().toString(36).slice(2, 8);
+  }
   function cookieGet(name) {
     var m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
     return m ? decodeURIComponent(m[1]) : null;
@@ -109,6 +117,38 @@
       .map(function (k) { return encodeURIComponent(k) + "=" + encodeURIComponent(String(obj[k])); })
       .join("&");
   }
+
+  function loadQueue() {
+    try {
+      var q = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
+      return Array.isArray(q) ? q : [];
+    } catch (e) { return []; }
+  }
+  function saveQueue(q) {
+    try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q.slice(-QUEUE_MAX))); } catch (e) {}
+  }
+  function enqueue(body) {
+    var q = loadQueue();
+    q.push({ body: body, ts: Date.now() });
+    saveQueue(q);
+  }
+  function beacon(body) {
+    if (!navigator.sendBeacon) return false;
+    try {
+      return navigator.sendBeacon(endpoint, new Blob([body], { type: "text/plain;charset=UTF-8" }));
+    } catch (e) { return false; }
+  }
+  function flushQueue() {
+    if (!navigator.sendBeacon) return;
+    var q = loadQueue();
+    if (!q.length) return;
+    var remaining = [];
+    for (var i = 0; i < q.length; i++) {
+      if (!beacon(q[i].body)) remaining.push(q[i]);
+    }
+    saveQueue(remaining);
+  }
+
   function send(eventName, params, engagementMs) {
     saveSession();
     var data = {
@@ -116,6 +156,7 @@
       tid: site,
       cid: getClientId(),
       sid: session.sid,
+      eid: newEventId(),
       en: eventName,
       dl: location.href,
       dt: document.title,
@@ -133,16 +174,24 @@
     };
     Object.keys(params || {}).forEach(function (k) { data["ep." + k] = params[k]; });
     var body = encode(data);
-    try {
-      if (navigator.sendBeacon) {
-        navigator.sendBeacon(endpoint, new Blob([body], { type: "text/plain;charset=UTF-8" }));
-        return;
-      }
-    } catch (e) {}
+    if (navigator.onLine === false) {
+      enqueue(body);
+      return;
+    }
+    if (navigator.sendBeacon) {
+      if (beacon(body)) return;
+      // Beacon rejected (false/exception): keep the same event body (same eid)
+      // in the local queue; retry on next load or when back online.
+      enqueue(body);
+      return;
+    }
     try {
       fetch(endpoint + "?" + body, { method: "GET", mode: "no-cors", keepalive: true }).catch(function () {});
     } catch (e) {}
   }
+
+  flushQueue();
+  window.addEventListener("online", flushQueue);
 
   if (isNewSession) send("session_start", {}, 0);
   send("page_view", {}, 0);

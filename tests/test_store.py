@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -76,3 +77,61 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(store.count_events(conn), 1)
             conn.close()
             self.assertTrue(path.exists())
+
+
+class StoreUpgradeTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = store.connect(":memory:")
+        store.init_db(self.conn)
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_event_id_dedup(self):
+        self.assertTrue(store.insert_event(self.conn, make_event(event_id="evt-1")))
+        self.conn.commit()
+        self.assertFalse(store.insert_event(self.conn, make_event(event_id="evt-1")))
+        self.conn.commit()
+        self.assertEqual(store.count_events(self.conn), 1)
+        store.insert_events(self.conn, [make_event(), make_event()])
+        self.assertEqual(store.count_events(self.conn), 3)
+
+    def test_insert_events_reports_inserted_count(self):
+        n = store.insert_events(self.conn, [
+            make_event(event_id="a"), make_event(event_id="a"), make_event(event_id="b")])
+        self.assertEqual(n, 2)
+        self.assertEqual(store.count_events(self.conn), 2)
+
+    def test_migration_from_old_schema(self):
+        conn = sqlite3.connect(":memory:")
+        conn.executescript("""
+        CREATE TABLE events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, received_at TEXT NOT NULL,
+            source_type TEXT NOT NULL DEFAULT 'live', event_name TEXT NOT NULL,
+            client_id TEXT NOT NULL, session_id TEXT, event_ts INTEGER NOT NULL,
+            page_path TEXT, page_title TEXT, referrer TEXT, source TEXT, medium TEXT,
+            campaign TEXT, landing_page TEXT, device TEXT, browser TEXT, os TEXT,
+            region TEXT, engagement_time_msec INTEGER NOT NULL DEFAULT 0, params TEXT);
+        """)
+        conn.execute(
+            "INSERT INTO events (received_at, event_name, client_id, event_ts, params) "
+            "VALUES ('2026-01-01T00:00:00Z','page_view','c1',1000,'{}')")
+        conn.row_factory = sqlite3.Row
+        store.init_db(conn)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
+        self.assertIn("event_id", cols)
+        self.assertIn("user_agent", cols)
+        sess_cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
+        self.assertIn("sid_mismatch", sess_cols)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 1)
+        conn.close()
+
+    def test_counters_and_meta(self):
+        store.bump_counter(self.conn, "received")
+        store.bump_counter(self.conn, "received")
+        store.bump_counter(self.conn, "inserted", 1)
+        self.assertEqual(store.get_counter(self.conn, "received"), 2)
+        self.assertEqual(store.get_counters(self.conn), {"received": 2, "inserted": 1})
+        store.set_meta(self.conn, "rollup_tz", "UTC")
+        store.set_meta(self.conn, "rollup_tz", "Asia/Shanghai")
+        self.assertEqual(store.get_meta(self.conn, "rollup_tz"), "Asia/Shanghai")
