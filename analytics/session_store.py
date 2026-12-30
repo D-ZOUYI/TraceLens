@@ -12,7 +12,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from .definitions import CONVERSION_EVENTS
+from . import config
 from .sessions import derive_sessions
 
 BOT_RE = re.compile(
@@ -20,7 +20,6 @@ BOT_RE = re.compile(
     re.IGNORECASE,
 )
 ENGAGED_MS = 10000
-CONVERSION_SET = set(CONVERSION_EVENTS)
 
 
 def is_bot_ua(user_agent):
@@ -73,6 +72,7 @@ def rebuild_sessions(conn, client_id=None):
     if not events:
         conn.commit()
         return 0
+    conv_set = set(config.get_conversion_events(conn))
 
     by_client = defaultdict(list)
     for e in events:
@@ -94,7 +94,7 @@ def rebuild_sessions(conn, client_id=None):
         for sid, items in groups.items():
             first = items[0]
             page_views = sum(1 for e in items if e["event_name"] == "page_view")
-            conversions = sum(1 for e in items if e["event_name"] in CONVERSION_SET)
+            conversions = sum(1 for e in items if e["event_name"] in conv_set)
             engagement_ms = sum(int(e.get("engagement_time_msec") or 0) for e in items)
             engaged = 1 if (engagement_ms >= ENGAGED_MS or page_views >= 2 or conversions > 0) else 0
             bot = 1 if any(is_bot_ua(e.get("user_agent")) for e in items) else 0
@@ -133,6 +133,7 @@ def clear_derived(conn):
 
 def _aggregate_rollup(conn, tz_name, dates=None):
     """Aggregate daily rollup rows from raw events and sessions."""
+    conv_set = set(config.get_conversion_events(conn))
     if dates is None:
         dates = set()
         for r in conn.execute("SELECT event_ts FROM events").fetchall():
@@ -150,7 +151,7 @@ def _aggregate_rollup(conn, tz_name, dates=None):
             clients.add(r["client_id"])
             if r["event_name"] == "page_view":
                 pv += 1
-            if r["event_name"] in CONVERSION_SET:
+            if r["event_name"] in conv_set:
                 conv_events += 1
         sess_rows = conn.execute(
             "SELECT conversions, engaged FROM sessions WHERE start_ts BETWEEN ? AND ?", (start, end)
@@ -180,6 +181,7 @@ def refresh_rollups(conn, tz_name="UTC", dates=None):
     from collector import store
     store.set_meta(conn, "rollup_tz", tz_name)
     store.set_meta(conn, "rollup_event_count", store.get_event_count(conn))
+    store.set_meta(conn, "rollup_config_sig", config.conversion_signature(conn))
     conn.commit()
     return len(rows)
 
@@ -195,9 +197,16 @@ def ensure_rollups(conn, tz_name="UTC"):
         conn.commit()
     else:
         session_count = int(cached_sessions)
+    rebuilt = False
     if event_count > 0 and session_count == 0:
         rebuild_sessions(conn)
-    if store.get_meta(conn, "rollup_tz") != tz_name or store.get_meta(conn, "rollup_event_count") != str(event_count):
+        rebuilt = True
+    config_changed = store.get_meta(conn, "rollup_config_sig") != config.conversion_signature(conn)
+    if config_changed:
+        rebuild_sessions(conn)
+    if (config_changed or rebuilt
+            or store.get_meta(conn, "rollup_tz") != tz_name
+            or store.get_meta(conn, "rollup_event_count") != str(event_count)):
         refresh_rollups(conn, tz_name)
 
 

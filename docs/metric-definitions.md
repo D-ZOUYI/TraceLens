@@ -54,3 +54,15 @@
 - **机器人疑似率**：live 事件的 `user_agent` 命中 `bot|crawler|spider|slurp|headless|python-urllib|curl/|wget|httpclient|scrapy`（不区分大小写）的比例；默认标记但计入，不做剔除。
 - **到达延迟（时钟偏差）**：`received_at − event_ts`（毫秒）的 p50 / p95，以及绝对延迟超过 5 分钟的比例；样本仅含带有效 `received_at` 的 live 事件。
 - **会话分歧**：客户端 `sid` 提示与服务端权威会话化不一致的会话数（一个权威会话包含多个 raw sid，或一个 raw sid 被拆成多个权威会话）及其占比。
+
+## 漏斗与转化配置（运行时）
+
+漏斗步骤、漏斗标题和转化事件可以在看板「数据与口径」页的「漏斗与转化配置」面板中修改，不需要改代码：
+
+- 存储：覆盖值保存在 SQLite `meta` 表（`config_funnel_steps`、`config_funnel_title`、`config_conversion_events`）；未设置时使用 `analytics/definitions.py` 中的默认值。
+- 接口：
+  - `GET /api/config` 返回 `{funnel_title, funnel_steps, conversion_events}`。
+  - `POST /api/config` 接收 `funnel_title` / `funnel_steps` / `conversion_events`（或 `{"reset": true}` 恢复默认）；校验失败返回 `400`；成功后会**自动重建** `sessions` 与 `daily_rollups` 并返回 `rebuilt: {sessions, days}`。
+  - `GET /api/definitions` 返回当前生效的 `funnel_steps`、`funnel_title`、`conversion_events` 与动态口径说明。
+- 校验规则：漏斗 1–10 步，每步必须有非空 `event`，可选 `label`、`page_path` 与标量键值 `params`；转化事件 1–10 个非空字符串（去重）。
+- 联动：行为页漏斗与标题、归因页转化事件下拉框、概览/获客的转化口径、口径说明表都由配置驱动；修改转化事件后，`sessions.conversions`、`daily_rollups.conversion_*` 与「互动会话」判定（发生转化也算互动）会随重建更新。

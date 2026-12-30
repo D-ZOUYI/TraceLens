@@ -50,7 +50,7 @@
   </section>
   <section id="tab-behavior" class="tab">
     <h2>行为</h2>
-    <div class="panel"><h3>三步漏斗（定价页 → 点击注册 → 完成注册）</h3><div id="beh-funnel"></div></div>
+    <div class="panel"><h3 id="beh-funnel-title">漏斗</h3><div id="beh-funnel"></div></div>
     <div class="grid2">
       <div class="panel"><h3>热门页面</h3><div id="beh-pages"></div></div>
       <div class="panel"><h3>事件</h3><div id="beh-events"></div></div>
@@ -63,7 +63,7 @@
   <section id="tab-attribution" class="tab">
     <h2>归因对比解释器</h2>
     <div class="controls">
-      <label>转化事件 <select id="attr-event"><option value="signup">signup</option><option value="purchase">purchase</option></select></label>
+      <label>转化事件 <select id="attr-event"></select></label>
       <label>Time-Decay 半衰期（天）<input id="attr-half" type="number" value="7" min="0.5" step="0.5"></label>
       <label><input id="attr-direct" type="checkbox" checked> 包含 Direct</label>
       <button id="attr-run">重新计算</button>
@@ -93,6 +93,21 @@
       <button id="btn-reset" class="danger">清空全部事件</button>
     </div>
     <p id="data-status" class="muted"></p>
+    <div class="panel">
+      <h3>漏斗与转化配置</h3>
+      <p class="muted">修改后点击「保存并重建」：行为页漏斗与标题、归因页转化事件下拉、概览转化率与下方口径说明会自动更新，会话表与日汇总会自动重建。</p>
+      <div class="controls">
+        <label>转化事件（逗号分隔）<input id="cfg-conversions" type="text" size="26" placeholder="signup, purchase"></label>
+        <label>漏斗标题<input id="cfg-title" type="text" size="30" placeholder="留空自动生成"></label>
+      </div>
+      <div id="cfg-steps"></div>
+      <div class="controls">
+        <button id="cfg-add-step" type="button">添加步骤</button>
+        <button id="cfg-save" type="button">保存并重建</button>
+        <button id="cfg-reset" type="button" class="danger">恢复默认</button>
+      </div>
+      <p id="cfg-msg" class="muted"></p>
+    </div>
     <div class="panel"><h3>指标口径</h3><div id="definitions"></div></div>
     <div class="panel"><h3>最近事件</h3><div id="raw-events"></div></div>
   </section>

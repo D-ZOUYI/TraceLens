@@ -11,7 +11,7 @@
 ```
 
 - **采集脚本** `snippet/lens.js`：在浏览器内生成 client id（`_wl` cookie，`WL1.<random>.<ts>`）、维护会话（30 分钟超时 / 来源变化开新会话）、采集 `session_start`、`page_view`、`user_engagement`、`scroll`、`click`，并通过 `navigator.sendBeacon` 以 `text/plain` 上报到 `/g/collect`（不可用时降级 `fetch` GET）。
-- **采集服务** `collector/server.py`：Python 标准库 `ThreadingHTTPServer`。`GET/POST /g/collect` 接收上报（支持 CORS），`/api/*` 提供只读聚合接口与模拟/重置操作，`/` 托管看板静态文件；`DemoHandler` 在另一端口托管演示站点并动态提供 `/config.js` 与 `/lens.js`。
+- **采集服务** `collector/server.py`：Python 标准库 `ThreadingHTTPServer`。`GET/POST /g/collect` 接收上报（支持 CORS），`/api/*` 提供只读聚合接口、配置（`GET/POST /api/config`）与模拟/重置操作，`/` 托管看板静态文件；`DemoHandler` 在另一端口托管演示站点并动态提供 `/config.js` 与 `/lens.js`。
 - **存储** `collector/store.py`：SQLite。原始表 `events`（含 `event_id`、`user_agent`，见 [protocol.md](protocol.md) 第 6 节）；派生表 `sessions`（服务端权威会话化）、`daily_rollups`（日汇总）；辅助表 `meta`、`collect_counters`。原始事件是唯一事实来源，派生表可随时由 `scripts/run.py rebuild` 重建；`source_type` 区分 `live`（真实采集）与 `simulated`（合成日志）。
 - **分析引擎** `analytics/`：
   - `sessions.py`：会话化规则（纯函数；同一秒内多次开新会话用 `#2`、`#3` 消歧）。
@@ -19,7 +19,8 @@
   - `quality.py`：数据质量报告（采集守恒、缺失率、到达延迟、机器人标记、会话分歧）。
   - `metrics.py`：概览、实时、获客、漏斗、周留存、原始事件、状态。
   - `attribution.py`：四种归因模型、基于 eligible 触点的位置分布与规则解释器。
-  - `definitions.py`：转化事件、默认漏斗、指标口径文案。
+  - `definitions.py`：转化事件、默认漏斗、指标口径文案（默认值）。
+  - `config.py`：运行时配置（漏斗步骤/标题、转化事件），覆盖值存于 `meta` 表；提供校验、配置签名与动态口径说明。保存配置后服务端自动重建 `sessions` 与 `daily_rollups`；`ensure_rollups` 也会在配置签名变化时自动重建。
 - **看板** `dashboard/`：原生 HTML/CSS/JS，SVG 折线图，无构建、无 CDN。
 - **演示站点** `demo_site/`：多页静态站点，带 utm 渠道入口、`data-track` 埋点与转化页。
 - **合成数据** `simulator/generate.py`：固定随机种子，12 周多渠道多触点日志。

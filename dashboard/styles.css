@@ -54,3 +54,8 @@ table.cohort td:first-child, table.cohort td:nth-child(2) { text-align: left; }
 .kpi-delta { font-size: 11px; margin-top: 2px; color: var(--muted); }
 .kpi-delta.up { color: #16a34a; }
 .kpi-delta.down { color: #dc2626; }
+.cfg-step { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; }
+.cfg-step input { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.cfg-step label { display: flex; align-items: center; gap: 4px; }
+.cfg-step-no { width: 20px; color: var(--muted); }
+.cfg-step button.danger { background: var(--red); color: #fff; border: 0; border-radius: 6px; padding: 4px 8px; cursor: pointer; }

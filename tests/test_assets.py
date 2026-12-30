@@ -48,6 +48,11 @@ class AssetsTest(unittest.TestCase):
         for tab in ["概览", "实时", "获客", "行为", "留存", "归因对比", "数据质量", "数据与口径"]:
             self.assertIn(tab, body)
         self.assertIn("/api/attribution", self._get(self.base + "/app.js"))
+        self.assertIn("id=\"beh-funnel-title\"", body)
+        self.assertIn("id=\"cfg-conversions\"", body)
+        self.assertIn("id=\"cfg-save\"", body)
+        self.assertIn("id=\"cfg-steps\"", body)
+        self.assertIn('<select id="attr-event"></select>', body)
 
     def test_config_and_snippet(self):
         cfg = self._get(self.demo_base + "/config.js")

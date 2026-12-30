@@ -5,10 +5,7 @@ import time
 from collections import defaultdict
 from datetime import date as _date, datetime, timedelta
 
-from .definitions import CONVERSION_EVENTS, FUNNEL_STEPS
-from . import session_store
-
-CONV_SQL = "(" + ",".join(f"'{e}'" for e in CONVERSION_EVENTS) + ")"
+from . import config, session_store
 
 
 def _parse_date(s):
@@ -211,7 +208,7 @@ def _step_matches(event, step):
 
 
 def funnel(conn, steps=None, from_date=None, to_date=None, tz_name="UTC"):
-    steps = steps or FUNNEL_STEPS
+    steps = steps or config.get_funnel_steps(conn)
     session_store.ensure_rollups(conn, tz_name)
     from_date, to_date, start, end = resolve_range(conn, from_date, to_date, tz_name=tz_name)
     names = sorted({s["event"] for s in steps})
@@ -279,6 +276,7 @@ def behavior(conn, from_date=None, to_date=None, tz_name="UTC"):
     return {
         "range": {"from": from_date, "to": to_date},
         "timezone": tz_name,
+        "funnel_title": config.get_funnel_title(conn),
         "pages": pages, "events": events,
         "funnel": funnel(conn, None, from_date, to_date, tz_name)["steps"],
     }

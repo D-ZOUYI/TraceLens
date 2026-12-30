@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import store
 from .collect import parse_collect
-from analytics import attribution, definitions, metrics, quality, session_store
+from analytics import attribution, config, definitions, metrics, quality, session_store
 from simulator.generate import generate_events
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -260,11 +260,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(metrics.retention(conn, self._int_param(q, "weeks", 8, 1, 52), tz))
             elif path == "/api/quality":
                 self._json(quality.quality_report(conn, q.get("from"), q.get("to"), tz))
+            elif path == "/api/config":
+                self._json(config.get_config(conn))
             elif path == "/api/definitions":
+                cfg = config.get_config(conn)
                 self._json({
-                    "metrics": definitions.METRIC_DEFINITIONS,
-                    "funnel_steps": definitions.FUNNEL_STEPS,
-                    "conversion_events": list(definitions.CONVERSION_EVENTS),
+                    "metrics": config.metric_definitions(conn),
+                    "funnel_steps": cfg["funnel_steps"],
+                    "funnel_title": cfg["funnel_title"],
+                    "conversion_events": cfg["conversion_events"],
                 })
             elif path == "/api/events":
                 self._json({"events": metrics.raw_events(conn, self._int_param(q, "limit", 100, 1, 1000))})
@@ -276,7 +280,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 events = self._attribution_events(conn)
                 result = attribution.compute_attribution(
                     events,
-                    conversion_event=q.get("event") or "signup",
+                    conversion_event=q.get("event") or config.get_conversion_events(conn)[0],
                     from_ms=start_ms,
                     to_ms=end_ms,
                     half_life_days=half_life,
@@ -362,6 +366,23 @@ class ApiHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
         if path == "/g/collect":
             self._handle_collect(parts.query, body)
+            return
+        if path == "/api/config":
+            conn = self._connect()
+            try:
+                try:
+                    payload = json.loads(body) if body.strip() else {}
+                    if not isinstance(payload, dict):
+                        raise ValueError("payload 必须是对象")
+                    saved = config.save_config(conn, payload)
+                except ValueError as exc:
+                    self._json({"error": str(exc)}, 400)
+                    return
+                sessions = session_store.rebuild_sessions(conn)
+                days = session_store.refresh_rollups(conn, self.tz)
+                self._json({**saved, "rebuilt": {"sessions": sessions, "days": days}})
+            finally:
+                conn.close()
             return
         if path == "/api/simulate":
             try:

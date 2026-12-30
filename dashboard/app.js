@@ -116,6 +116,7 @@
 
   async function loadBehavior() {
     const d = await api("/api/behavior?" + qs(rangeParams()));
+    $("#beh-funnel-title").textContent = d.funnel_title ? "漏斗：" + d.funnel_title : "漏斗";
     $("#beh-pages").innerHTML = table(["页面", "PV", "UV"], d.pages.map((p) => [p.page_path, fmt(p.pv), fmt(p.uv)]));
     $("#beh-events").innerHTML = table(["事件", "次数", "用户数"], d.events.map((e) => [e.event_name, fmt(e.count), fmt(e.users)]));
     const max = Math.max(1, ...d.funnel.map((s) => s.count));
@@ -140,6 +141,7 @@
   }
 
   async function loadAttribution() {
+    await ensureAttrOptions();
     const params = Object.assign({
       event: $("#attr-event").value,
       half_life: $("#attr-half").value,
@@ -193,10 +195,80 @@
     ]);
   }
 
+  let cfgSteps = [];
+  function renderConfig(cfg) {
+    $("#cfg-conversions").value = (cfg.conversion_events || []).join(", ");
+    $("#cfg-title").value = cfg.funnel_title || "";
+    cfgSteps = (cfg.funnel_steps || []).map((s) => ({
+      label: s.label || "",
+      event: s.event || "",
+      page_path: s.page_path || "",
+      params: s.params ? JSON.stringify(s.params) : ""
+    }));
+    renderCfgSteps();
+  }
+  function renderCfgSteps() {
+    $("#cfg-steps").innerHTML = cfgSteps.map((s, i) =>
+      `<div class="cfg-step" data-index="${i}">` +
+      `<span class="cfg-step-no">${i + 1}</span>` +
+      `<label>标签<input data-field="label" type="text" value="${esc(s.label)}"></label>` +
+      `<label>事件名<input data-field="event" type="text" value="${esc(s.event)}"></label>` +
+      `<label>页面路径<input data-field="page_path" type="text" value="${esc(s.page_path)}" placeholder="/pricing"></label>` +
+      `<label>参数(JSON)<input data-field="params" type="text" value="${esc(s.params)}" placeholder='{"link_id":"signup_cta"}'></label>` +
+      `<button type="button" class="danger cfg-del" data-index="${i}">删除</button></div>`).join("");
+  }
+  function syncCfgStepsFromDom() {
+    $$("#cfg-steps .cfg-step").forEach((row) => {
+      const i = Number(row.dataset.index);
+      if (!cfgSteps[i]) return;
+      $$("input[data-field]", row).forEach((inp) => { cfgSteps[i][inp.dataset.field] = inp.value; });
+    });
+  }
+  function readConfigForm() {
+    syncCfgStepsFromDom();
+    const events = $("#cfg-conversions").value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+    const steps = cfgSteps.map((s, i) => {
+      const item = { label: (s.label || "").trim(), event: (s.event || "").trim() };
+      if ((s.page_path || "").trim()) item.page_path = s.page_path.trim();
+      const raw = (s.params || "").trim();
+      if (raw) {
+        let params;
+        try { params = JSON.parse(raw); } catch (e) { throw new Error(`第 ${i + 1} 步参数不是合法 JSON`); }
+        if (!params || typeof params !== "object" || Array.isArray(params)) throw new Error(`第 ${i + 1} 步参数必须是 JSON 对象`);
+        item.params = params;
+      }
+      return item;
+    });
+    return { funnel_title: $("#cfg-title").value.trim(), funnel_steps: steps, conversion_events: events };
+  }
+  async function ensureAttrOptions() {
+    const defs = await api("/api/definitions");
+    const sel = $("#attr-event");
+    const events = defs.conversion_events || [];
+    const cur = sel.value;
+    const current = Array.from(sel.options).map((o) => o.value);
+    if (current.join("|") !== events.join("|")) {
+      sel.innerHTML = events.map((e) => `<option value="${esc(e)}">${esc(e)}</option>`).join("");
+      if (events.includes(cur)) sel.value = cur;
+    }
+  }
+  async function saveConfig(payload, okMsg) {
+    const res = await fetch("/api/config", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "保存失败");
+    $("#cfg-msg").textContent = `${okMsg}（重建 ${data.rebuilt.sessions} 个会话、${data.rebuilt.days} 天日汇总）`;
+    await loadData();
+    await ensureAttrOptions();
+    return data;
+  }
+
   async function loadData() {
-    const [st, defs, ev] = await Promise.all([
-      api("/api/status"), api("/api/definitions"), api("/api/events?limit=50")
+    const [st, defs, ev, cfg] = await Promise.all([
+      api("/api/status"), api("/api/definitions"), api("/api/events?limit=50"), api("/api/config")
     ]);
+    renderConfig(cfg);
     $("#data-status").textContent =
       `事件总数 ${fmt(st.total)}（实时 ${fmt(st.live)}，合成 ${fmt(st.simulated)}）· 日期范围 ${st.min_date || "-"} ~ ${st.max_date || "-"}`;
     $("#definitions").innerHTML = table(["指标", "口径", "来源"], defs.metrics.map((m) => [m.name, m.definition, m.source]));
@@ -223,6 +295,33 @@
   }
   document.addEventListener("DOMContentLoaded", () => {
     $$("#tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+    $("#cfg-add-step").addEventListener("click", () => {
+      syncCfgStepsFromDom();
+      cfgSteps.push({ label: "", event: "", page_path: "", params: "" });
+      renderCfgSteps();
+    });
+    $("#cfg-steps").addEventListener("click", (ev) => {
+      const btn = ev.target.closest(".cfg-del");
+      if (!btn) return;
+      syncCfgStepsFromDom();
+      cfgSteps.splice(Number(btn.dataset.index), 1);
+      renderCfgSteps();
+    });
+    $("#cfg-save").addEventListener("click", async () => {
+      try {
+        await saveConfig(readConfigForm(), "已保存并重建");
+      } catch (e) {
+        $("#cfg-msg").textContent = "保存失败：" + (e && e.message ? e.message : e);
+      }
+    });
+    $("#cfg-reset").addEventListener("click", async () => {
+      if (!confirm("恢复默认漏斗与转化事件？")) return;
+      try {
+        await saveConfig({ reset: true }, "已恢复默认");
+      } catch (e) {
+        $("#cfg-msg").textContent = "恢复失败：" + (e && e.message ? e.message : e);
+      }
+    });
     $("#apply-range").addEventListener("click", () => {
       state.from = $("#from").value;
       state.to = $("#to").value;
