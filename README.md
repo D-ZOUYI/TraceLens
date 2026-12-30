@@ -54,6 +54,16 @@ python scripts/run.py serve
 
 也可在「数据与口径」页直接点击按钮生成合成数据或清空事件。
 
+## 界面截图
+
+| 概览（含较上期变化率） | 归因对比解释器 |
+| --- | --- |
+| ![概览](docs/screenshots/dashboard-overview.png) | ![归因对比](docs/screenshots/dashboard-attribution.png) |
+| **数据质量** | **行为（漏斗）** |
+| ![数据质量](docs/screenshots/dashboard-quality.png) | ![行为](docs/screenshots/dashboard-behavior.png) |
+| **周留存** | |
+| ![留存](docs/screenshots/dashboard-retention.png) | |
+
 ## 目录结构
 
 ```
