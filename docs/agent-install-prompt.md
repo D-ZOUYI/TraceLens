@@ -5,7 +5,7 @@
 ## 提示词 1：下载并启动 TraceLens
 
 ```text
-在本机安装并启动 TraceLens（仅需 Python 3.12+，零依赖、不用 pip install）：有代码在 <本地路径> 就进入，否则 git clone <仓库地址> TraceLens && cd TraceLens。
+在本机安装并启动 TraceLens（仅需 Python 3.12+，零依赖、不用 pip install）：有代码在 <本地路径> 就进入，否则 git clone https://github.com/D-ZOUYI/TraceLens.git TraceLens && cd TraceLens。
 后台运行 python scripts/run.py serve --port 8787 --demo-port 8788 --tz Asia/Shanghai（可选先 simulate；不要 reset 或改源码）。
 验收 curl http://127.0.0.1:8787/api/status 有 JSON、/ 与 /lens.js 可访问；报告目录、数据库路径、采集端点与脚本地址；只监听 127.0.0.1，不暴露公网。
 ```
@@ -23,7 +23,7 @@
 | 占位符 | 填什么 | 默认值 |
 | --- | --- | --- |
 | `<本地路径>` | 本机已有的 TraceLens 目录（可选） | — |
-| `<仓库地址>` | TraceLens 的 Git clone 地址（推到 GitHub 后填） | 本仓库尚无 remote |
+| `<仓库地址>` | TraceLens 的 Git clone 地址 | `https://github.com/D-ZOUYI/TraceLens.git` |
 | `endpoint` | 采集端点 | `http://127.0.0.1:8787/g/collect` |
 | `脚本地址` | 采集脚本 | `http://127.0.0.1:8787/lens.js` |
 | `site` | 站点标识 | 演示站点为 `WL-DEMO` |

@@ -18,7 +18,8 @@
 </p>
 
 <p align="center">
-  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg" />
+  <a href="https://github.com/D-ZOUYI/TraceLens/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/D-ZOUYI/TraceLens/ci.yml" /></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/D-ZOUYI/TraceLens" /></a>
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-blue.svg" />
   <img alt="Zero dependencies" src="https://img.shields.io/badge/dependencies-zero-brightgreen.svg" />
   <img alt="Self-hosted" src="https://img.shields.io/badge/deployment-self--hosted-informational.svg" />
@@ -85,7 +86,7 @@ python scripts/run.py serve
 **提示词 1——下载并启动 TraceLens**
 
 ```text
-在本机安装并启动 TraceLens（仅需 Python 3.12+，零依赖、不用 pip install）：有代码在 <本地路径> 就进入，否则 git clone <仓库地址> TraceLens && cd TraceLens。
+在本机安装并启动 TraceLens（仅需 Python 3.12+，零依赖、不用 pip install）：有代码在 <本地路径> 就进入，否则 git clone https://github.com/D-ZOUYI/TraceLens.git TraceLens && cd TraceLens。
 后台运行 python scripts/run.py serve --port 8787 --demo-port 8788 --tz Asia/Shanghai（可选先 simulate；不要 reset 或改源码）。
 验收 curl http://127.0.0.1:8787/api/status 有 JSON、/ 与 /lens.js 可访问；报告目录、数据库路径、采集端点与脚本地址；只监听 127.0.0.1，不暴露公网。
 ```
