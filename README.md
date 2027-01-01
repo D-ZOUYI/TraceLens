@@ -33,7 +33,7 @@ TraceLens is a lightweight, self-hosted web analytics tool that ships the whole 
 
 ## Why TraceLens?
 
-- **Explainable attribution, not just numbers** — compare first-touch, last-touch, linear, and position-based models on the same conversions, with plain-language cards explaining the gaps between channels.
+- **Explainable attribution, not just numbers** — compare first-touch, last-touch, linear, and time-decay models on the same conversions, with plain-language cards explaining the gaps between channels.
 - **Trustworthy data by design** — idempotent event IDs, server-authoritative sessionization that tolerates late and out-of-order events, materialized daily rollups, site timezones, period-over-period comparison, and a dedicated data quality page.
 - **Zero dependencies, fully offline** — Python 3.12 standard library only. No pip install, no external services, no cloud account. All data stays in a local SQLite file.
 - **Configurable without code** — funnel steps and conversion events are edited from the dashboard and stored in SQLite; derived data rebuilds automatically.
