@@ -1,6 +1,7 @@
 (function () {
   "use strict";
-  const state = { from: "", to: "", tab: "overview", realtimeTimer: null };
+  const state = { from: "", to: "", anchor: "", days: 30, tab: "overview", realtimeTimer: null,
+    request: 0, series: "traffic", trendDate: "", region: "visitor", channel: "all", overview: null, growth: null };
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const fmt = (n) => (n == null ? "-" : Number(n).toLocaleString("zh-CN"));
@@ -12,7 +13,20 @@
     assist: "助攻渠道",
     stable: "归因稳定"
   };
-  const COLORS = { pv: "#2563eb", sessions: "#0d9488", conversions: "#d97706" };
+  const COLORS = { pv: "#276893", sessions: "#17805f", engaged: "#17805f", signups: "#8157a7" };
+  const REGIONS = { domestic: "中国大陆", overseas: "大陆以外", unknown: "未知" };
+  const MARKETS = { domestic: "国内平台", overseas: "海外平台", unknown: "归属未知" };
+  const REGION_COLORS = { domestic: "#2b8465", overseas: "#4b82a7", unknown: "#899a92" };
+  const KINDS = { all: "全部", seo: "SEO · 搜索", geo: "GEO · AI 助手", email: "邮件", social: "社交", referral: "网站引荐", paid: "广告", direct: "直接访问", other: "其他" };
+  const KIND_COLORS = { seo: "#397ca8", geo: "#229270", email: "#bd7827", social: "#8665ae", referral: "#26868a", paid: "#b44c68", direct: "#75867f", other: "#899a92" };
+  const CHANNEL_LEGEND = { ...KINDS, all: "全部渠道", seo: "SEO", geo: "GEO", direct: "直访" };
+  const compactCount = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 });
+  const SOURCE_NAMES = { direct: "直接访问", chatgpt: "ChatGPT", claude: "Claude", perplexity: "Perplexity", gemini: "Gemini", copilot: "Copilot", grok: "Grok", deepseek: "DeepSeek", doubao: "豆包", kimi: "Kimi", yuanbao: "腾讯元宝", qwen: "通义千问", bing: "Bing", google: "Google", baidu: "百度", github: "GitHub", x: "X", gmail: "Gmail", "qq-mail": "QQ 邮箱", "netease-mail": "网易邮箱", "yahoo-mail": "Yahoo 邮箱", outlook: "Outlook", email: "邮件", wechat: "微信", xiaohongshu: "小红书", bilibili: "哔哩哔哩", zhihu: "知乎", juejin: "掘金", unknown: "未知来源" };
+  const BOT_TYPES = { answer: "AI 助手取页", ai_index: "AI 搜索索引", ai_crawler: "AI 爬虫", search: "搜索爬虫" };
+  const countryNames = new Intl.DisplayNames(["zh-CN"], { type: "region" });
+  const sourceName = (source) => Object.hasOwn(SOURCE_NAMES, source) ? SOURCE_NAMES[source] : source;
+  const metric = (value) => value == null ? "—" : fmt(value);
+  const empty = (message = "当前范围暂无数据。") => `<p class="empty">${esc(message)}</p>`;
 
   function qs(obj) {
     const u = new URLSearchParams();
@@ -22,76 +36,177 @@
     });
     return u.toString();
   }
-  const rangeParams = () => ({ from: state.from, to: state.to });
+  const growthRange = () => ({ from: state.from, to: state.to, days: state.days });
+  function rangeParams() {
+    if (state.from || state.to || !state.anchor) return { from: state.from, to: state.to };
+    const start = new Date(`${state.anchor}T00:00:00Z`);
+    start.setUTCDate(start.getUTCDate() - state.days + 1);
+    return { from: start.toISOString().slice(0, 10), to: state.anchor };
+  }
   async function api(path, opts) {
     const res = await fetch(path, opts);
     if (!res.ok) throw new Error(await res.text());
     return res.json();
   }
   function table(headers, rows) {
-    if (!rows.length) return "<p class='muted'>暂无数据</p>";
+    if (!rows.length) return empty();
     return "<table><thead><tr>" + headers.map((h) => `<th>${esc(h)}</th>`).join("") + "</tr></thead><tbody>" +
       rows.map((r) => "<tr>" + r.map((c) => `<td>${esc(c)}</td>`).join("") + "</tr>").join("") +
       "</tbody></table>";
   }
   function lineChart(el, labels, series) {
-    const W = 760, H = 240, P = { l: 48, r: 16, t: 16, b: 28 };
-    const max = Math.max(1, ...series.flatMap((s) => s.values));
-    const n = Math.max(1, labels.length - 1);
-    const x = (i) => P.l + (i / n) * (W - P.l - P.r);
+    if (!series.some((s) => s.values.some(Boolean))) { el.innerHTML = empty(); return; }
+    const W = 640, H = 242, P = { l: 54, r: 24, t: 16, b: 28 };
+    const peak = series.reduce((highest, s) => s.values.reduce((max, value) => Math.max(max, value), highest), 0);
+    const interval = Math.ceil(peak / 4);
+    const max = interval * 4;
+    const last = labels.length - 1;
+    const plotWidth = W - P.l - P.r;
+    const x = (i) => last ? P.l + (i / last) * plotWidth : P.l + plotWidth / 2;
     const y = (v) => P.t + (1 - v / max) * (H - P.t - P.b);
-    let svg = `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img">`;
+    const shade = `${el.id}-shade`;
+    let svg = `<svg viewBox="0 0 ${W} ${H}" class="chart" aria-hidden="true"><defs>` +
+      `<linearGradient id="${shade}" x1="0" x2="0" y1="0" y2="1">` +
+      `<stop offset="0%" stop-color="${series[0].color}" stop-opacity=".23"/>` +
+      `<stop offset="100%" stop-color="${series[0].color}" stop-opacity=".02"/></linearGradient></defs>`;
     for (let g = 0; g <= 4; g++) {
-      const v = (max / 4) * g;
+      const v = interval * g;
       svg += `<line x1="${P.l}" y1="${y(v)}" x2="${W - P.r}" y2="${y(v)}" class="grid"/>` +
-        `<text x="${P.l - 6}" y="${y(v) + 4}" class="axis" text-anchor="end">${Math.round(v)}</text>`;
+        `<text x="${P.l - 8}" y="${y(v) + 4}" class="axis" text-anchor="end">${fmt(v)}</text>`;
     }
-    const step = Math.max(1, Math.ceil(labels.length / 7));
-    labels.forEach((lb, i) => {
-      if (i % step === 0 || i === labels.length - 1) {
-        svg += `<text x="${x(i)}" y="${H - 8}" class="axis" text-anchor="middle">${esc(lb.slice(5))}</text>`;
-      }
-    });
-    series.forEach((s) => {
+    const ticks = Math.min(6, last);
+    for (let tick = 0; tick <= ticks; tick++) {
+      const index = ticks ? Math.round(tick * last / ticks) : 0;
+      svg += `<text x="${x(index)}" y="${H - 8}" class="axis" text-anchor="middle">${esc(labels[index].slice(5))}</text>`;
+    }
+    series.forEach((s, index) => {
       const pts = s.values.map((v, i) => `${x(i)},${y(v)}`).join(" ");
-      svg += `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2"/>`;
+      if (!index && last) {
+        svg += `<polygon points="${x(0)},${y(0)} ${pts} ${x(last)},${y(0)}" fill="url(#${shade})"/>`;
+      }
+      svg += `<polyline class="trend-line" points="${pts}" stroke="${s.color}" ${index ? 'stroke-dasharray="6 4"' : ""}/>`;
     });
-    svg += "</svg><div class='legend'>" +
-      series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("") + "</div>";
-    el.innerHTML = svg;
+    svg += `<line class="chart-guide" y1="${P.t}" y2="${y(0)}"/>` + series.map((s) =>
+      `<circle class="chart-point" r="5" fill="${s.color}"/>`).join("") + "</svg>";
+    const aria = last ? `tabindex="0" role="slider" aria-label="${esc(series.map((s) => s.name).join("与"))} · 日期" aria-valuemin="1" aria-valuemax="${labels.length}"` : "";
+    el.innerHTML = `<div class="chart-readout"><time></time>` + series.map((s, i) =>
+      `<span class="chart-value"><i class="chart-key${i ? " dashed" : ""}" style="--series-color:${s.color}" aria-hidden="true"></i>${esc(s.name)} <b></b></span>`).join("") +
+      `</div><div class="chart-plot" ${aria}>${svg}</div>`;
+    const plot = $(".chart-plot", el);
+    const guide = $(".chart-guide", el);
+    const date = $("time", el);
+    const markers = $$(".chart-point", el);
+    const values = $$(".chart-value b", el);
+    let selected = -1;
+    function select(index) {
+      index = Math.max(0, Math.min(last, index));
+      if (index === selected) return;
+      selected = index;
+      const label = labels[index];
+      const position = x(index);
+      state.trendDate = label;
+      date.dateTime = label;
+      date.textContent = label;
+      guide.setAttribute("x1", position);
+      guide.setAttribute("x2", position);
+      series.forEach((s, i) => {
+        values[i].textContent = fmt(s.values[index]);
+        markers[i].setAttribute("cx", position);
+        markers[i].setAttribute("cy", y(s.values[index]));
+      });
+      if (last) {
+        plot.setAttribute("aria-valuenow", index + 1);
+        plot.setAttribute("aria-valuetext", [label, ...series.map((s) => `${s.name} ${fmt(s.values[index])}`)].join("，"));
+      }
+    }
+    const remembered = labels.indexOf(state.trendDate);
+    select(remembered === -1 ? last : remembered);
+    if (!last) return;
+    function selectPointer(event) {
+      const bounds = plot.getBoundingClientRect();
+      const pointerX = (event.clientX - bounds.left) * W / bounds.width;
+      select(Math.round((pointerX - P.l) * last / plotWidth));
+    }
+    plot.addEventListener("pointermove", selectPointer);
+    plot.addEventListener("pointerdown", selectPointer);
+    plot.addEventListener("keydown", (event) => {
+      const next = { ArrowLeft: selected - 1, ArrowDown: selected - 1, ArrowRight: selected + 1,
+        ArrowUp: selected + 1, Home: 0, End: last };
+      if (!Object.hasOwn(next, event.key)) return;
+      event.preventDefault();
+      select(next[event.key]);
+    });
   }
   function barList(el, items, valueKey) {
-    if (!items.length) { el.innerHTML = "<p class='muted'>暂无数据</p>"; return; }
+    if (!items.length) { el.innerHTML = empty(); return; }
     const max = Math.max(1, ...items.map((it) => it[valueKey] || 0));
     el.innerHTML = items.map((it) =>
-      `<div class="bar-row"><span class="bar-label">${esc(it.label)}</span>` +
-      `<span class="bar-track"><span class="bar-fill" style="width:${(it[valueKey] / max) * 100}%"></span></span>` +
+      `<div class="bar-row"><span class="bar-label" title="${esc(it.label)}">${esc(it.label)}</span>` +
+      `<span class="bar-track"><span class="bar-fill" style="width:${(it[valueKey] / max) * 100}%;background:${it.color || "var(--blue)"}"></span></span>` +
       `<span class="bar-val">${esc(it.display != null ? it.display : it[valueKey])}</span></div>`).join("");
   }
 
-  async function loadOverview() {
-    const d = await api("/api/overview?" + qs(Object.assign({ compare: "prev" }, rangeParams())));
-    $("#ov-range").textContent = `${d.range.from} ~ ${d.range.to}${d.timezone ? " · " + d.timezone : ""}`;
-    const k = d.kpis;
-    const cards = [
-      ["pv", "PV", fmt(k.pv)], ["uv", "UV", fmt(k.uv)], ["sessions", "会话", fmt(k.sessions)],
-      ["conversions", "转化事件", fmt(k.conversions)], ["conversion_rate", "转化率", pct(k.conversion_rate)],
-      ["engaged_sessions", "互动会话", fmt(k.engaged_sessions)], ["engagement_rate", "互动率", pct(k.engagement_rate)]
-    ];
-    $("#ov-kpis").innerHTML = cards.map(([key, n, v]) => {
-      const dv = d.deltas ? d.deltas[key] : null;
-      const delta = dv == null ? "" : `<div class="kpi-delta ${dv >= 0 ? "up" : "down"}">${dv >= 0 ? "▲" : "▼"} ${Math.abs(dv).toFixed(1)}% 较上期</div>`;
-      return `<div class="kpi"><div class="kpi-name">${n}</div><div class="kpi-val">${v}</div>${delta}</div>`;
+  function kpiCards(cards, deltas = {}) {
+    return cards.map(([key, label, value, detail], index) => {
+      const delta = deltas[key];
+      const change = delta == null ? "" : `<div class="kpi-delta ${delta > 0 ? "up" : delta < 0 ? "down" : ""}">${delta > 0 ? "+" : ""}${pct(delta)} 较上期</div>`;
+      return `<div class="kpi${index === 0 ? " feature" : ""}"><div class="kpi-name">${esc(label)}</div><div class="kpi-val">${esc(value)}</div>${change}${detail ? `<div class="kpi-delta">${esc(detail)}</div>` : ""}</div>`;
     }).join("");
-    lineChart($("#ov-chart"), d.trend.map((t) => t.date), [
-      { name: "PV", color: COLORS.pv, values: d.trend.map((t) => t.pv) },
-      { name: "会话", color: COLORS.sessions, values: d.trend.map((t) => t.sessions) },
-      { name: "转化", color: COLORS.conversions, values: d.trend.map((t) => t.conversions) }
-    ]);
-    $("#ov-channels").innerHTML = table(["来源", "媒介", "会话", "占比", "用户", "转化"],
-      d.channels.map((c) => [c.source, c.medium, fmt(c.sessions), pct(c.share), fmt(c.users), fmt(c.conversions)]));
-    barList($("#ov-devices"), d.devices.map((x) => ({ label: x.device, sessions: x.sessions, display: `${fmt(x.sessions)} (${pct(x.share)})` })), "sessions");
-    barList($("#ov-regions"), d.regions.map((x) => ({ label: x.region, sessions: x.sessions, display: `${fmt(x.sessions)} (${pct(x.share)})` })), "sessions");
+  }
+
+  function setPeriod(target, d) {
+    $(target).textContent = `${d.range.from} 至 ${d.range.to} · ${d.timezone}`;
+    if (!state.from && !state.to) state.anchor = d.range.to;
+    $("#from").value = d.range.from;
+    $("#to").value = d.range.to;
+  }
+
+  function renderOverviewChart() {
+    if (!state.overview) return;
+    const series = state.series === "traffic"
+      ? [["sessions", "访问会话"], ["pv", "页面浏览"]]
+      : [["engaged", "互动会话"], ["signups", "新注册访客"]];
+    const trend = state.overview.trend;
+    lineChart($("#ov-chart"), trend.map((t) => t.date), series.map(([key, name]) =>
+      ({ name, color: COLORS[key], values: trend.map((t) => t[key]) })));
+  }
+
+  function renderFunnel(target, steps, detailed = false) {
+    $(target).innerHTML = steps.map((step, i) => {
+      const loss = i ? steps[i - 1].count - step.count : 0;
+      const detail = detailed && i ? ` · 相对首步 ${pct(step.rate_from_first)}` : "";
+      return `<div class="funnel-step"><div class="funnel-head"><b>${esc(step.label)}</b>` +
+        `<span><strong>${fmt(step.count)}</strong> 会话</span></div>` +
+        `<div class="funnel-bar" aria-hidden="true"><span style="width:${step.rate_from_first}%"></span></div>` +
+        (i ? `<div class="funnel-change"><span>较上一步通过 ${pct(step.rate_from_prev)}${detail}</span>${loss > 0 ? `<span>流失 ${fmt(loss)}</span>` : ""}</div>` : "") +
+        `</div>`;
+    }).join("") || empty("当前没有可展示的漏斗步骤。");
+  }
+
+  async function loadOverview(request) {
+    const d = await api("/api/growth/overview?" + qs({ compare: "prev", ...growthRange() }));
+    if (request !== state.request) return;
+    state.overview = d;
+    setPeriod("#ov-range", d);
+    $("#ov-simulated").hidden = !d.has_simulated;
+    const k = d.kpis;
+    $("#ov-kpis").innerHTML = kpiCards([
+      ["sessions", "访问会话", fmt(k.sessions)], ["pv", "页面浏览", fmt(k.pv)], ["users", "独立访客", fmt(k.users)],
+      ["engaged", "互动会话", fmt(k.engaged)], ["signups", "新注册访客", fmt(k.signups)], ["engagement_rate", "会话互动率", pct(k.engagement_rate)]
+    ], d.deltas);
+    renderOverviewChart();
+    renderFunnel("#ov-funnel", d.funnel);
+    const first = d.funnel[0], last = d.funnel.at(-1);
+    const funnelSummary = $("#ov-funnel-summary");
+    funnelSummary.hidden = d.funnel.length < 2 || first.count === 0;
+    if (!funnelSummary.hidden) {
+      funnelSummary.innerHTML = `<div><span>漏斗完成率</span><b>${pct(last.rate_from_first)}</b></div>` +
+        `<div><span>进入后未完成</span><b>${fmt(first.count - last.count)} <small>会话</small></b></div>`;
+    }
+    $("#ov-pages").innerHTML = table(["页面路径", "浏览量"], d.pages.map((row) => [row.path, fmt(row.pv)]));
+    const devices = { desktop: "桌面端", mobile: "手机", tablet: "平板", unknown: "未知" };
+    barList($("#ov-devices"), d.devices.map((row) => ({ label: Object.hasOwn(devices, row.device) ? devices[row.device] : row.device,
+      sessions: row.sessions, display: `${fmt(row.sessions)} · ${pct(row.share)}`, color: COLORS.sessions })), "sessions");
   }
 
   async function loadRealtime() {
@@ -106,12 +221,118 @@
     $("#rt-pages").innerHTML = table(["页面", "PV"], d.top_pages.map((p) => [p.page_path, fmt(p.pv)]));
   }
 
-  async function loadAcquisition() {
-    const d = await api("/api/acquisition?" + qs(rangeParams()));
-    $("#acq-channels").innerHTML = table(["来源", "媒介", "会话", "占比", "用户", "转化会话", "转化率"],
-      d.channels.map((c) => [c.source, c.medium, fmt(c.sessions), pct(c.share), fmt(c.users), fmt(c.conversions), pct(c.conversion_rate)]));
-    $("#acq-landing").innerHTML = table(["落地页", "会话", "转化会话", "转化率"],
-      d.landing_pages.map((p) => [p.landing_page, fmt(p.sessions), fmt(p.conversions), pct(p.conversion_rate)]));
+  function renderRegions() {
+    if (!state.growth) return;
+    const byVisitor = state.region === "visitor";
+    const rows = byVisitor ? state.growth.visitor_regions : state.growth.source_regions;
+    const headers = [byVisitor ? "所在地" : "平台归属", "会话", "占比"];
+    if (byVisitor) headers.push("注册");
+    const meter = `<div class="region-meter" aria-hidden="true">${rows.map((r) =>
+      `<span style="width:${r.share}%;background:${REGION_COLORS[r.region]}"></span>`).join("")}</div>`;
+    $("#acq-regions").innerHTML = meter + table(headers, rows.map((r) =>
+      [(byVisitor ? REGIONS : MARKETS)[r.region], fmt(r.sessions), pct(r.share), ...(byVisitor ? [fmt(r.signups)] : [])]));
+  }
+
+  function renderChannelBars() {
+    if (!state.growth) return;
+    const { channel_groups: groups, kpis } = state.growth;
+    const active = state.channel;
+    const amount = active === "all" ? kpis.sessions : groups.find((g) => g.kind === active)?.sessions || 0;
+    const missing = Object.keys(KIND_COLORS).filter((kind) => !groups.some((g) => g.kind === kind));
+    const legend = [{ kind: "all", sessions: kpis.sessions }, ...groups, ...missing.map((kind) => ({ kind, sessions: 0 }))];
+    $("#channel-modes").innerHTML = legend.map(({ kind, sessions }) => {
+      const percent = kind !== "all" && kpis.sessions ? pct(sessions / kpis.sessions * 100) : "";
+      const summary = `${KINDS[kind]}，${fmt(sessions)} 个会话${percent ? `，占 ${percent}` : ""}`;
+      return `<button type="button" data-channel="${kind}" title="${esc(summary)}" aria-label="${esc(summary)}" aria-pressed="${kind === active}">` +
+        `<i style="--channel-color:${KIND_COLORS[kind] || "var(--accent-dark)"}" aria-hidden="true"></i><span>${CHANNEL_LEGEND[kind]}</span>` +
+        `<small>${percent}</small></button>`;
+    }).join("");
+    let angle = 0;
+    const stops = groups.map(({ kind, sessions }) => {
+      const start = angle;
+      angle += sessions / kpis.sessions * 360;
+      const color = active === "all" || kind === active ? KIND_COLORS[kind] : "#dae5df";
+      return `${color} ${start}deg ${angle}deg`;
+    });
+    const donut = $("#channel-donut");
+    donut.style.background = stops.length ? `conic-gradient(${stops.join(",")})` : "";
+    donut.innerHTML = `<div><b>${amount >= 100000 ? compactCount.format(amount) : fmt(amount)}</b><span>会话</span></div>`;
+    $("#acq-channel-title").textContent = active === "all" ? "平台排行" : `${KINDS[active]} · 平台排行`;
+    const rows = state.growth.sources.filter((row) => active === "all" || row.kind === active);
+    barList($("#acq-channel-bars"), rows.slice(0, 12).map((r) => ({
+      label: sourceName(r.source), sessions: r.sessions, display: fmt(r.sessions), color: KIND_COLORS[r.kind]
+    })), "sessions");
+  }
+
+  async function loadAcquisition(request) {
+    const g = await api("/api/growth?" + qs(growthRange()));
+    if (request !== state.request) return;
+    state.growth = g;
+    setPeriod("#acq-range", g);
+    const k = g.kpis;
+    $("#acq-kpis").innerHTML = kpiCards([
+      ["sessions", "访问会话", fmt(k.sessions)], ["users", "独立访客", fmt(k.users)], ["signups", "新注册访客", fmt(k.signups)],
+      ["seo_sessions", "SEO 来访", fmt(k.seo_sessions)], ["geo_sessions", "GEO 来访", fmt(k.geo_sessions)]
+    ]);
+    renderRegions();
+    renderChannelBars();
+    $("#acq-countries").innerHTML = table(["国家 / 地区", "会话", "占比", "注册"],
+      g.countries.map((r) => [r.country ? `${countryNames.of(r.country)} ${r.country}` : "未知", fmt(r.sessions), pct(r.share), fmt(r.signups)]));
+    $("#acq-first").innerHTML = table(["首次来源", "渠道", "注册", "占比"],
+      g.first_touch.map((r) => [sourceName(r.source), KINDS[r.kind], fmt(r.signups), pct(r.share)]));
+    $("#acq-geo").innerHTML = table(["AI 助手", "平台归属", "来访会话", "流量占比"],
+      g.geo_sources.map((r) => [sourceName(r.source), MARKETS[r.market], fmt(r.sessions), pct(r.share)]));
+    const logEmpty = empty("等候站点访问日志。可用 import-crawlers 导入反向代理或 Cloudflare 日志。");
+    $("#acq-ai").innerHTML = g.crawlers.imported_at
+      ? table(["页面", "AI 助手", "取页次数"], g.crawlers.answer_pages.map((r) => [r.path, r.agents, fmt(r.requests)])) : logEmpty;
+    $("#acq-crawlers").innerHTML = g.crawlers.imported_at
+      ? table(["爬虫标识", "用途", "请求数"], g.crawlers.agents.map((r) => [r.agent, BOT_TYPES[r.kind], fmt(r.requests)])) : logEmpty;
+    $("#acq-channels").innerHTML = table(["来源", "媒介", "会话", "占比"],
+      g.raw_sources.map((r) => [r.source, r.medium, fmt(r.sessions), pct(r.share)]));
+    $("#acq-landing").innerHTML = table(["落地页", "会话", "占比"],
+      g.landing_pages.map((p) => [p.path, fmt(p.sessions), pct(p.share)]));
+  }
+
+  async function loadSeo(request) {
+    const d = await api("/api/seo");
+    if (request !== state.request) return;
+    const s = d.snapshot || {};
+    const { google = {}, bing = {}, keywords = {}, health = {}, submission = {} } = s;
+    const dateLabel = (key) => d.section_dates[key] ? `截至 ${d.section_dates[key]}` : "待导入";
+    $("#seo-date").textContent = s.as_of ? `最新站点快照 ${s.as_of}` : "导入站点快照后查看收录、热词和体检数据。";
+    $("#seo-kpis").innerHTML = kpiCards([
+      ["google", "Google 已收录 / 已检查", `${metric(google.indexed)} / ${metric(google.checked)}`, dateLabel("google")],
+      ["bing", "Bing 已索引页面", metric(bing.indexed), dateLabel("bing")],
+      ["keywords", "跟踪热词 / 缺口", `${metric(keywords.tracked)} / ${metric(keywords.gaps)}`, dateLabel("keywords")],
+      ["health", "体检错误 / 警告", `${metric(health.errors)} / ${metric(health.warnings)}`, dateLabel("health")]
+    ]);
+    $("#seo-google").innerHTML = google.checked > 0 && google.indexed != null
+      ? `<div class="muted">已收录 ${fmt(google.indexed)} 个 · 已检查 ${fmt(google.checked)} 个 · ${pct(google.indexed / google.checked * 100)}</div>` +
+        `<progress aria-label="Google 收录进度" value="${google.indexed}" max="${google.checked}"></progress>`
+      : empty(google.checked === 0 ? "当前检查了 0 个页面。" : "等待 Google 收录快照。");
+    $("#seo-keywords").innerHTML = s.keywords
+      ? `<p class="muted">已关联 ${metric(keywords.matched_pages)} 个落地页 · ${dateLabel("keywords")}</p>` +
+        table(["待补搜索词", "展示", "点击"], (keywords.items || []).map((r) => [r.query, metric(r.impressions), metric(r.clicks)]))
+      : empty("等待搜索词缺口快照。");
+    const submissionRows = [["IndexNow 提交", submission.indexnow_urls], ["Bing 提交", submission.bing_urls ?? bing.submitted],
+      ["Google 搜索点击", google.clicks], ["Bing 搜索点击", bing.clicks]].filter((row) => row[1] != null);
+    $("#seo-submission").innerHTML = submissionRows.length
+      ? table(["指标", "数量"], submissionRows.map(([label, count]) => [label, fmt(count)])) : empty("等待站点提交或搜索表现快照。");
+    $("#seo-health").innerHTML = s.health
+      ? `<p class="muted">已检查 ${metric(health.checked)} 页 · ${dateLabel("health")}</p>` +
+        table(["页面", "问题"], (health.items || []).map((r) => [r.path, r.issue])) : empty("等待网站 SEO 体检快照。");
+    const catalogs = Object.entries(d.catalogs).map(([name, date]) => `${name} ${date}`);
+    $("#seo-catalogs").textContent = catalogs.length ? `近 60 天 · ${catalogs.join(" · ")}` : "运行 refresh-models 同步公开目录。";
+    $("#seo-models").innerHTML = d.models.length ? `<div class="scroll-list">${table(
+      ["模型", "发布 / 上架日期", "目录", "本站覆盖", "Bing 近 30 天", "前 30 天"], d.models.map((m) => [
+        m.name, m.released, m.sources.join("、"), m.coverage?.path || (d.has_coverage ? "暂无案例" : "待导入覆盖清单"),
+        metric(m.coverage?.bing_recent), metric(m.coverage?.bing_previous)
+      ]))}</div>` : empty("当前没有近 60 天的模型记录。");
+    if (d.has_coverage) {
+      $$("#seo-models tbody tr").forEach((row, index) => {
+        if (!d.models[index].coverage) row.cells[3].classList.add("coverage-gap");
+      });
+    }
   }
 
   async function loadBehavior() {
@@ -119,11 +340,7 @@
     $("#beh-funnel-title").textContent = d.funnel_title ? "漏斗：" + d.funnel_title : "漏斗";
     $("#beh-pages").innerHTML = table(["页面", "PV", "UV"], d.pages.map((p) => [p.page_path, fmt(p.pv), fmt(p.uv)]));
     $("#beh-events").innerHTML = table(["事件", "次数", "用户数"], d.events.map((e) => [e.event_name, fmt(e.count), fmt(e.users)]));
-    const max = Math.max(1, ...d.funnel.map((s) => s.count));
-    $("#beh-funnel").innerHTML = d.funnel.map((s) =>
-      `<div class="funnel-step"><div class="funnel-head"><b>${esc(s.label)}</b>` +
-      `<span>${fmt(s.count)} 会话 · 相对上一步 ${pct(s.rate_from_prev)} · 相对首步 ${pct(s.rate_from_first)}</span></div>` +
-      `<div class="funnel-bar"><span style="width:${(s.count / max) * 100}%"></span></div></div>`).join("");
+    renderFunnel("#beh-funnel", d.funnel, true);
   }
 
   async function loadRetention() {
@@ -298,18 +515,70 @@
   const loaders = {
     overview: loadOverview, realtime: loadRealtime, acquisition: loadAcquisition,
     behavior: loadBehavior, retention: loadRetention, attribution: loadAttribution,
-    quality: loadQuality, data: loadData
+    quality: loadQuality, data: loadData, seo: loadSeo
   };
+  const timedTabs = new Set(["overview", "acquisition", "behavior", "attribution", "quality"]);
+  function pressed(group, field, selected) {
+    $$(`${group} button`).forEach((button) => button.setAttribute("aria-pressed", button.dataset[field] === String(selected)));
+  }
+
   async function showTab(name) {
+    const request = ++state.request;
+    if (state.tab !== name) window.scrollTo(0, 0);
     state.tab = name;
-    $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    $$("#tabs button").forEach((b) => {
+      const active = b.dataset.tab === name;
+      b.classList.toggle("active", active);
+      if (active) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
     $$(".tab").forEach((s) => s.classList.toggle("active", s.id === "tab-" + name));
+    $(".workspace-bar").hidden = !timedTabs.has(name);
+    $("#dashboard-error").hidden = true;
     if (state.realtimeTimer) { clearInterval(state.realtimeTimer); state.realtimeTimer = null; }
-    try { await loaders[name](); } catch (e) { console.error(e); }
-    if (name === "realtime") state.realtimeTimer = setInterval(() => loaders.realtime().catch(() => {}), 5000);
+    try {
+      await loaders[name](request);
+    } catch (e) {
+      if (request === state.request) {
+        $("#dashboard-error").textContent = "数据加载失败，请重试。";
+        $("#dashboard-error").hidden = false;
+      }
+      console.error(e);
+    }
+    if (name === "realtime" && request === state.request) {
+      state.realtimeTimer = setInterval(() => loaders.realtime().catch(() => {}), 5000);
+    }
   }
   document.addEventListener("DOMContentLoaded", () => {
     $$("#tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+    $$('button[data-open]').forEach((b) => b.addEventListener("click", () => {
+      showTab(b.dataset.open);
+      $(`#tabs [data-tab="${b.dataset.open}"]`).focus();
+    }));
+    $$("#overview-series button").forEach((button) => button.addEventListener("click", () => {
+      state.series = button.dataset.series;
+      pressed("#overview-series", "series", state.series);
+      renderOverviewChart();
+    }));
+    $$("#region-modes button").forEach((button) => button.addEventListener("click", () => {
+      state.region = button.dataset.region;
+      pressed("#region-modes", "region", state.region);
+      renderRegions();
+    }));
+    $("#channel-modes").addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-channel]");
+      if (!button) return;
+      state.channel = button.dataset.channel;
+      renderChannelBars();
+      $(`#channel-modes [data-channel="${state.channel}"]`).focus();
+    });
+    $$("#date-presets button").forEach((button) => button.addEventListener("click", () => {
+      state.days = Number(button.dataset.days);
+      state.from = state.to = "";
+      pressed("#date-presets", "days", state.days);
+      $(".range-custom").open = false;
+      showTab(state.tab);
+    }));
     $("#cfg-templates").addEventListener("click", (ev) => {
       const btn = ev.target.closest(".tpl-btn");
       if (!btn) return;
@@ -343,8 +612,17 @@
       }
     });
     $("#apply-range").addEventListener("click", () => {
-      state.from = $("#from").value;
-      state.to = $("#to").value;
+      const from = $("#from").value;
+      const to = $("#to").value;
+      if (!from || !to || to < from) {
+        $("#dashboard-error").textContent = "请选择完整的日期，开始日期应早于或等于结束日期。";
+        $("#dashboard-error").hidden = false;
+        return;
+      }
+      state.from = from;
+      state.to = to;
+      pressed("#date-presets", "days", "");
+      $(".range-custom").open = false;
       showTab(state.tab);
     });
     $("#attr-run").addEventListener("click", () => loadAttribution().catch(console.error));

@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import store
 from .collect import parse_collect
-from analytics import attribution, config, definitions, metrics, quality, session_store
+from analytics import attribution, channels, config, definitions, growth, metrics, quality, seo, session_store
 from simulator.generate import generate_events
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -22,7 +22,8 @@ MAX_DRAIN_BYTES = 8 * MAX_BODY_BYTES
 DRAIN_CHUNK = 65536
 
 # Endpoints whose `from`/`to` query params must be valid YYYY-MM-DD dates.
-DATE_ENDPOINTS = ("/api/overview", "/api/acquisition", "/api/behavior", "/api/attribution", "/api/quality")
+DATE_ENDPOINTS = ("/api/overview", "/api/acquisition", "/api/behavior", "/api/attribution", "/api/quality",
+                  "/api/growth", "/api/growth/overview")
 
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -30,6 +31,7 @@ CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
     ".json": "application/json; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".png": "image/png",
 }
 
 
@@ -45,6 +47,7 @@ class ApiHandler(BaseHTTPRequestHandler):
     db_path = None
     demo_port = 8788
     tz = "UTC"
+    trust_edge_country = False
     server_version = "TraceLens/0.2"
 
     def log_message(self, fmt, *args):
@@ -82,27 +85,19 @@ class ApiHandler(BaseHTTPRequestHandler):
         self._cors()
         self.end_headers()
 
-    def _text(self, text, content_type="text/plain; charset=utf-8", status=200):
-        body = text.encode("utf-8")
-        self._responded = True
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
     def _file(self, path):
-        path = Path(path)
-        if not path.is_file():
-            self._json({"error": "not found"}, 404)
-            return
         ctype = CONTENT_TYPES.get(path.suffix.lower(), "application/octet-stream")
         try:
-            text = path.read_text(encoding="utf-8")
+            body = path.read_bytes()
         except OSError:
             self._json({"error": "not found"}, 404)
             return
-        self._text(text, ctype)
+        self._responded = True
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _query(self):
         qs = parse_qs(urlsplit(self.path).query)
@@ -158,6 +153,10 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._json({"error": "bad request" if event is None else "missing cid"}, 400)
             return
         try:
+            if self.trust_edge_country:
+                edge_country, _ = channels.visitor_region(self.headers.get("CF-IPCountry"))
+                if edge_country:
+                    event["region"] = edge_country
             self._insert(event, self.headers.get("User-Agent") or "")
         except Exception:
             self._bump("received", "rejected")
@@ -178,7 +177,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self._file(DASHBOARD_DIR / "index.html")
             return
-        if path in ("/app.js", "/styles.css"):
+        if path in ("/app.js", "/styles.css", "/tracelens-mark.png"):
             self._file(DASHBOARD_DIR / path.lstrip("/"))
             return
         if path.startswith("/api/"):
@@ -248,6 +247,17 @@ class ApiHandler(BaseHTTPRequestHandler):
             elif path == "/api/overview":
                 self._json(self._maybe_compare(
                     q, lambda f, t: metrics.overview(conn, f, t, tz)))
+            elif path == "/api/growth/overview":
+                days = self._int_param(q, "days", 30, 1, 366)
+                result = self._maybe_compare(q, lambda f, t: growth.overview(conn, f, t, tz, days))
+                result["funnel"] = growth.funnel(conn, result["range"]["from"], result["range"]["to"], tz)
+                result["has_simulated"] = store.count_events(conn, "simulated") > 0
+                self._json(result)
+            elif path == "/api/growth":
+                days = self._int_param(q, "days", 30, 1, 366)
+                self._json(growth.report(conn, q.get("from"), q.get("to"), tz, days))
+            elif path == "/api/seo":
+                self._json(seo.report(conn))
             elif path == "/api/realtime":
                 self._json(metrics.realtime(conn, self._int_param(q, "window", 30, 1, 1440)))
             elif path == "/api/acquisition":
@@ -485,14 +495,14 @@ class DemoHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
 
-def create_servers(db_path=None, port=8787, demo_port=8788, tz="UTC"):
+def create_servers(db_path=None, port=8787, demo_port=8788, tz="UTC", *, trust_edge_country=False):
     session_store.get_zone(tz)  # validate timezone name early
     conn = store.connect(db_path)
     store.init_db(conn)
     session_store.ensure_rollups(conn, tz)
     conn.close()
     api_cls = type("BoundApiHandler", (ApiHandler,),
-                   {"db_path": db_path, "demo_port": demo_port, "tz": tz})
+                   {"db_path": db_path, "demo_port": demo_port, "tz": tz, "trust_edge_country": trust_edge_country})
     api_server = ThreadingHTTPServer(("127.0.0.1", port), api_cls)
     demo_cls = type("BoundDemoHandler", (DemoHandler,),
                     {"api_port": api_server.server_address[1]})
@@ -501,8 +511,8 @@ def create_servers(db_path=None, port=8787, demo_port=8788, tz="UTC"):
     return api_server, demo_server
 
 
-def serve(db_path=None, port=8787, demo_port=8788, open_browser=False, tz="UTC"):
-    api_server, demo_server = create_servers(db_path, port, demo_port, tz=tz)
+def serve(db_path=None, port=8787, demo_port=8788, open_browser=False, tz="UTC", *, trust_edge_country=False):
+    api_server, demo_server = create_servers(db_path, port, demo_port, tz=tz, trust_edge_country=trust_edge_country)
     api_port = api_server.server_address[1]
     demo_port = demo_server.server_address[1]
     demo_thread = threading.Thread(target=demo_server.serve_forever, daemon=True)

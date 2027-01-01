@@ -21,11 +21,21 @@
 - **会话（服务端权威）**：同一 `client_id` 的事件按 `event_ts` 排序，若间隔超过 30 分钟或来源三元组 `(source, medium, campaign)` 变化，开启新会话；会话 ID 为 `cid:会话开始秒`（同一秒内多次开新会话追加 `#2`、`#3` 消歧）。会话表由原始事件推导并物化（每插入一条 live 事件重建该 client 的会话，迟到/乱序事件因此得到正确归属）；客户端上报的 `sid` 仅作提示。会话按开始时间归属到站点时区的业务日。
 - **事件幂等**：`eid` 相同的重复上报只入库一次，并计入数据质量的重复数。
 - **互动会话**：会话内互动时长合计 ≥ 10 秒，或 `page_view` ≥ 2 次，或发生转化。
-- **转化事件 / 转化率**：转化事件为 `signup` 与 `purchase`；总览的「转化事件」按事件次数计，趋势与渠道表的 conversions 按发生转化的会话数计；**转化率** = 发生转化的会话数 / 总会话数。
+- **转化事件 / 转化率**：原始 `/api/overview` 和 `/api/acquisition` 的转化事件默认是 `signup` 与 `purchase`。前者的 `kpis.conversions` 按事件次数计，趋势与渠道表的 `conversions` 按发生转化的会话数计。**转化率** = 发生转化的会话数 / 总会话数。
 - **漏斗**：按会话内事件时间顺序依次匹配 `page_view(/pricing)` → `click(link_id=signup_cta)` → `signup`。
 - **周留存 cohort**：按访客首次会话所在周的周一划分 cohort；第 N 周留存率 = 该周（周一至周日）内有任意会话的成员数 / cohort 规模；最新一周若未过完会按已发生天数计算。
 - **对比期**：`/api/overview`、`/api/acquisition`、`/api/behavior` 支持 `compare=prev`，返回上一等长周期的 `previous` 结果；`/api/overview` 另返回各 KPI 的 `deltas`（变化百分比）。
 - **归因**：见下节。
+
+## 总览与流量增长（`/api/growth/overview`、`/api/growth`）
+
+- **疑似机器人**：增长看板排除已标记的会话，按报送时的 User-Agent 关键词及已知爬虫和 AI 助手标识判断。
+- **访问会话和互动率**：会话按开始日计入日期范围，互动率以这些会话为分母。总览的独立访客按范围内事件去重，流量页的独立访客按范围内开始的会话去重。
+- **新注册访客**：每个浏览器匿名访客的首次 `signup`。注册归入注册会话的地区，首次来源取该访客在库内最早一次符合条件的会话，包含筛选期之前的访问。
+- **访客所在地**：`CN` 或 `CN-地区` 归中国大陆，其余有效国家或地区代码归大陆以外，缺失或未知归未知。来源平台归属按已知平台和部分地域域名后缀分类。
+- **SEO / GEO**：SEO 为自然搜索来源，GEO 为可以识别来源的 AI 搜索或助手访问。流量页另有日志驱动的 AI 取页统计。各来源占比以所选日期内的人类会话数为分母。
+- **日期**：支持 `days=7`、`days=30` 或自定义 `from` / `to`。默认以最新事件或日志日期为结束日。总览较上期使用相邻的等长期间。
+- **总览漏斗**：使用当前配置中的非交易步骤和筛选期内的有效会话。柱宽相对首步，通过率相对上一步。
 
 ## 归因模型与解释器
 
@@ -51,7 +61,7 @@
 - **采集守恒**：`received = inserted + duplicates + rejected`（每次 `/g/collect` 请求恰好计入其中一类；被拒绝的请求含缺少 `cid` 或解析/入库异常）。
 - **缺失字段率**：时间范围内 live 事件中，`source`、`page_path`、`device`、`region` 任一为空的比例。
 - **缺失 sid 率**：时间范围内 live 事件中 `session_id` 为空的比例（不影响权威会话化，仅作观测）。
-- **机器人疑似率**：live 事件的 `user_agent` 命中 `bot|crawler|spider|slurp|headless|python-urllib|curl/|wget|httpclient|scrapy`（不区分大小写）的比例；默认标记但计入，不做剔除。
+- **机器人疑似率**：live 事件的 `user_agent` 命中 `bot|crawler|spider|slurp|headless|python-urllib|curl/|wget|httpclient|scrapy` 或已知的爬虫及 AI 助手标识的比例。数据质量页统计这些标记，增长页据此过滤会话。
 - **到达延迟（时钟偏差）**：`received_at − event_ts`（毫秒）的 p50 / p95，以及绝对延迟超过 5 分钟的比例；样本仅含带有效 `received_at` 的 live 事件。
 - **会话分歧**：客户端 `sid` 提示与服务端权威会话化不一致的会话数（一个权威会话包含多个 raw sid，或一个 raw sid 被拆成多个权威会话）及其占比。
 
@@ -65,4 +75,4 @@
   - `POST /api/config` 接收 `funnel_title` / `funnel_steps` / `conversion_events`（或 `{"reset": true}` 恢复默认）；校验失败返回 `400`；成功后会**自动重建** `sessions` 与 `daily_rollups` 并返回 `rebuilt: {sessions, days}`。
   - `GET /api/definitions` 返回当前生效的 `funnel_steps`、`funnel_title`、`conversion_events` 与动态口径说明。
 - 校验规则：漏斗 1–10 步，每步必须有非空 `event`，可选 `label`、`page_path` 与标量键值 `params`；转化事件 1–10 个非空字符串（去重）。
-- 联动：行为页漏斗与标题、归因页转化事件下拉框、概览/获客的转化口径、口径说明表都由配置驱动；修改转化事件后，`sessions.conversions`、`daily_rollups.conversion_*` 与「互动会话」判定（发生转化也算互动）会随重建更新。
+- 联动：行为页漏斗与标题、总览漏斗、归因页转化事件下拉框及口径说明表都由配置驱动。修改转化事件后，`sessions.conversions`、`daily_rollups.conversion_*` 与「互动会话」判定会随重建更新。

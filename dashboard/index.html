@@ -5,34 +5,68 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TraceLens · 轻量网站分析</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" type="image/png" href="/tracelens-mark.png">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand">TraceLens</div>
-  <nav id="tabs">
+<aside class="sidebar">
+  <div class="brand"><img class="brand-mark" src="/tracelens-mark.png" alt="" width="36" height="36">TraceLens</div>
+  <nav id="tabs" aria-label="分析看板">
+    <div class="nav-label">网站分析</div>
     <button data-tab="overview" class="active">概览</button>
+    <button data-tab="acquisition">流量与增长</button>
+    <button data-tab="seo">SEO 收录</button>
     <button data-tab="realtime">实时</button>
-    <button data-tab="acquisition">获客</button>
-    <button data-tab="behavior">行为</button>
+    <button data-tab="behavior">行为漏斗</button>
     <button data-tab="retention">留存</button>
     <button data-tab="attribution">归因对比</button>
+    <div class="nav-label nav-label-secondary">数据管理</div>
     <button data-tab="quality">数据质量</button>
     <button data-tab="data">数据与口径</button>
   </nav>
-  <div class="range">
-    <label>起 <input id="from" type="date"></label>
-    <label>止 <input id="to" type="date"></label>
-    <button id="apply-range">应用</button>
-  </div>
-</header>
+</aside>
 <main>
+  <header class="workspace-bar">
+    <span class="range-label" id="range-label">统计期间</span>
+    <div class="range" id="range-controls">
+      <div class="segmented" id="date-presets" aria-label="统计周期">
+        <button type="button" data-days="7" aria-pressed="false">近 7 天</button>
+        <button type="button" data-days="30" aria-pressed="true">近 30 天</button>
+      </div>
+      <details class="range-custom">
+        <summary>自定义 <span aria-hidden="true">⌄</span></summary>
+        <div class="range-form">
+          <label>开始 <input id="from" type="date"></label>
+          <label>结束 <input id="to" type="date"></label>
+          <button id="apply-range" type="button">应用日期</button>
+        </div>
+      </details>
+    </div>
+  </header>
+  <p id="dashboard-error" class="error-banner" role="alert" hidden></p>
   <section id="tab-overview" class="tab active">
-    <h2>概览 <small id="ov-range" class="muted"></small></h2>
-    <div id="ov-kpis" class="kpis"></div>
-    <div class="panel"><h3>趋势</h3><div id="ov-chart"></div></div>
-    <div class="grid2">
-      <div class="panel"><h3>渠道 Top 10</h3><div id="ov-channels"></div></div>
-      <div class="panel"><h3>设备</h3><div id="ov-devices"></div><h3>地区</h3><div id="ov-regions"></div></div>
+    <div class="page-heading">
+      <div><h2>数据总览</h2><p class="muted" id="ov-range"></p></div>
+      <span class="data-badge" id="ov-simulated" hidden>数据库含合成数据</span>
+    </div>
+    <div id="ov-kpis" class="kpis headline-kpis" aria-live="polite"></div>
+    <div class="grid2 overview-grid">
+      <div class="panel trend-panel">
+        <div class="panel-heading"><div><h3>访问与互动趋势</h3><p class="muted">按站点时区逐日汇总</p></div><button type="button" class="text-button" data-open="acquisition">查看流量 <span aria-hidden="true">↗</span></button></div>
+        <div id="overview-series" class="segmented chart-modes" aria-label="趋势指标">
+          <button type="button" data-series="traffic" aria-pressed="true">访问与浏览</button>
+          <button type="button" data-series="engagement" aria-pressed="false">互动与注册</button>
+        </div>
+        <div id="ov-chart"></div>
+      </div>
+      <div class="panel funnel-panel">
+        <div class="panel-heading"><div><h3>核心转化漏斗</h3><p class="muted">按会话统计，每步显示较上一步的通过率</p></div><button type="button" class="text-button" data-open="behavior">详情 <span aria-hidden="true">↗</span></button></div>
+        <div id="ov-funnel"></div>
+        <div id="ov-funnel-summary" class="funnel-summary" hidden></div>
+      </div>
+    </div>
+    <div class="grid2 overview-grid">
+      <div class="panel"><h3>热门页面</h3><div id="ov-pages"></div></div>
+      <div class="panel"><h3>访客设备</h3><div id="ov-devices"></div></div>
     </div>
   </section>
   <section id="tab-realtime" class="tab">
@@ -44,9 +78,45 @@
     </div>
   </section>
   <section id="tab-acquisition" class="tab">
-    <h2>获客</h2>
-    <div class="panel"><h3>来源 / 媒介</h3><div id="acq-channels"></div></div>
-    <div class="panel"><h3>落地页</h3><div id="acq-landing"></div></div>
+    <div class="page-heading"><div><h2>流量与增长</h2><p class="muted" id="acq-range"></p></div></div>
+    <div id="acq-kpis" class="kpis headline-kpis"></div>
+    <div class="grid2 growth-grid">
+      <div class="panel"><div class="panel-heading"><div><h3>国内外流量</h3><p class="muted">访客所在地与流量平台归属</p></div></div>
+        <div class="segmented chart-modes" id="region-modes" aria-label="地区维度">
+          <button type="button" data-region="visitor" aria-pressed="true">访客所在地</button>
+          <button type="button" data-region="source" aria-pressed="false">来源平台归属</button>
+        </div>
+        <div id="acq-regions"></div>
+      </div>
+      <div class="panel"><h3>国家 / 地区明细</h3><div id="acq-countries" class="scroll-list"></div></div>
+      <div class="panel"><div class="panel-heading"><div><h3>流量渠道</h3><p class="muted">选择渠道查看平台排行</p></div></div>
+        <div class="channel-distribution">
+          <div id="channel-donut" class="channel-donut" aria-hidden="true"></div>
+          <div class="channel-legend" id="channel-modes" role="group" aria-label="渠道筛选"></div>
+        </div>
+        <div class="channel-ranking"><h4 id="acq-channel-title">平台排行</h4><div id="acq-channel-bars"></div></div>
+      </div>
+      <div class="panel"><div class="panel-heading"><div><h3>首次来源注册归因</h3><p class="muted">按访客第一次出现的渠道分配注册</p></div></div><div id="acq-first" class="scroll-list"></div></div>
+      <div class="panel"><h3>GEO 渠道</h3><p class="muted panel-note">从 AI 搜索和 AI 助手点进本站的访问</p><div id="acq-geo"></div></div>
+      <div class="panel"><h3>AI 助手打开的页面</h3><p class="muted panel-note">访问日志中的实时取页记录</p><div id="acq-ai" class="scroll-list"></div></div>
+      <div class="panel"><h3>爬虫访问明细</h3><div id="acq-crawlers" class="scroll-list"></div></div>
+      <div class="panel"><h3>获客落地页</h3><div id="acq-landing" class="scroll-list"></div></div>
+    </div>
+    <div class="panel"><h3>原始来源 / 媒介</h3><div id="acq-channels" class="scroll-list"></div></div>
+  </section>
+  <section id="tab-seo" class="tab">
+    <div class="page-heading"><div><h2>SEO 与搜索引擎收录</h2><p class="muted" id="seo-date"></p></div></div>
+    <div class="kpis headline-kpis" id="seo-kpis"></div>
+    <div class="panel seo-progress"><h3>Google 收录进度</h3><div id="seo-google"></div></div>
+    <div class="grid3">
+      <div class="panel"><h3>热词缺口</h3><div id="seo-keywords" class="scroll-list"></div></div>
+      <div class="panel"><h3>收录提交记录</h3><div id="seo-submission"></div></div>
+      <div class="panel"><h3>网站 SEO 体检</h3><div id="seo-health" class="scroll-list"></div></div>
+    </div>
+    <div class="panel">
+      <div class="panel-heading"><div><h3>新发布 AI 模型雷达</h3><p class="muted" id="seo-catalogs"></p></div></div>
+      <div id="seo-models"></div>
+    </div>
   </section>
   <section id="tab-behavior" class="tab">
     <h2>行为</h2>

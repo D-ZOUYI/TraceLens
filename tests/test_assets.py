@@ -55,6 +55,12 @@ class AssetsTest(unittest.TestCase):
         self.assertIn('<select id="attr-event"></select>', body)
         self.assertIn("id=\"cfg-templates\"", body)
 
+    def test_dashboard_brand_asset(self):
+        self.assertIn('rel="icon" type="image/png" href="/tracelens-mark.png"', self._get(self.base + "/"))
+        with urllib.request.urlopen(self.base + "/tracelens-mark.png", timeout=10) as response:
+            self.assertEqual(response.headers.get_content_type(), "image/png")
+            self.assertEqual(response.read(8), b"\x89PNG\r\n\x1a\n")
+
     def test_config_and_snippet(self):
         cfg = self._get(self.demo_base + "/config.js")
         self.assertIn(f"http://127.0.0.1:{self.api_port}/g/collect", cfg)

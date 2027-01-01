@@ -3,7 +3,7 @@
   var cfg = window.TRACELENS_CONFIG || {};
   var endpoint = cfg.endpoint || "http://127.0.0.1:8787/g/collect";
   var site = cfg.site || "WL-DEMO";
-  var region = cfg.region || "CN";
+  var region = cfg.region || "";
   var SESSION_TIMEOUT_MS = 30 * 60 * 1000;
   var QUEUE_KEY = "_wl_queue";
   var QUEUE_MAX = 50;
@@ -59,14 +59,17 @@
     var s = queryParam("utm_source");
     var m = queryParam("utm_medium");
     var c = queryParam("utm_campaign");
-    if (s) return { source: s, medium: m || "(none)", campaign: c || "" };
     var ref = document.referrer;
+    var host = "";
     if (ref) {
       try {
-        var host = new URL(ref).hostname;
-        if (host && host !== location.hostname) return { source: host, medium: "referral", campaign: "" };
+        var referringHost = new URL(ref).hostname;
+        if (referringHost !== location.hostname) host = referringHost;
       } catch (e) {}
     }
+    if (s || m || c) return { source: s || host || (m ? m.toLowerCase() : "(direct)"),
+      medium: m || (host && !s ? "referral" : "(none)"), campaign: c || "" };
+    if (host) return { source: host, medium: "referral", campaign: "" };
     return { source: "(direct)", medium: "(none)", campaign: "" };
   }
   function newSession(src) {

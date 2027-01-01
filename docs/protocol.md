@@ -55,7 +55,7 @@
 
 - 首次访问、距上次事件的间隔超过 30 分钟、或来源三元组 `(source, medium, campaign)` 变化（且新来源不是 `(direct)`）时开启新会话。
 - `sid = String(Math.floor(now / 1000))`；新会话的第一个事件是 `session_start`，随后照常发送 `page_view`。
-- 来源判定：URL 的 `utm_source` / `utm_medium` / `utm_campaign`；无 utm 时若 `document.referrer` 是外部域名则 `source=host, medium=referral`；否则 `(direct)` / `(none)`。
+- 来源判定：先读取 URL 的 `utm_source` / `utm_medium` / `utm_campaign`。有 UTM 且缺少 `utm_source` 时，使用外部来源主机名、UTM 媒介、直接访问依次回退。无 UTM 的外部来源以 `source=host, medium=referral` 上报，其余写入 `(direct)` / `(none)`。增长看板按会话的来源和媒介分类，原始值仍可查看。
 - 服务端入库前把空字符串 `sid` 归一为 `NULL`。分析层会话键为 `client_id | session_id`，`session_id` 为空时回退到秒级时间戳（`analytics/metrics.py` 的 `SESSION_KEY_SQL` 使用 `NULLIF(session_id, '')`）。
 - 纯函数 `analytics/sessions.py::derive_sessions` 按同一规则从事件流推导会话，ID 格式 `cid:<sec>`，同一秒内多次开新会话追加 `#2`、`#3`… 消歧；同时间戳按输入顺序稳定排序。
 
@@ -78,7 +78,7 @@ window.lens.track("signup", { plan: "pro" });
 window.lens.send("custom_event", { key: "value" }, 0);   // name, params, engagementMs
 ```
 
-设备、浏览器、操作系统由 User-Agent 推断：`device ∈ {desktop, mobile, tablet}`；`browser ∈ {Chrome, Edge, Firefox, Safari, Other}`；`os ∈ {Windows, Android, iOS, macOS, Linux, Other}`；`region` 取配置值（演示站点为 `CN`）。
+设备、浏览器、操作系统由 User-Agent 推断：`device ∈ {desktop, mobile, tablet}`；`browser ∈ {Chrome, Edge, Firefox, Safari, Other}`；`os ∈ {Windows, Android, iOS, macOS, Linux, Other}`。`region` 取配置值（演示站点为 `CN`），没有配置时留空。反向代理提供可信的 `CF-IPCountry` 时，可以用 `--trust-edge-country` 开启覆盖。详见 [增长看板接入](growth-data.md)。
 
 ## 5. 传输与降级
 

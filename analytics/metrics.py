@@ -207,17 +207,20 @@ def _step_matches(event, step):
     return True
 
 
-def funnel(conn, steps=None, from_date=None, to_date=None, tz_name="UTC"):
+def funnel(conn, steps=None, from_date=None, to_date=None, tz_name="UTC", *, exclude_bots=False):
     steps = steps or config.get_funnel_steps(conn)
     session_store.ensure_rollups(conn, tz_name)
     from_date, to_date, start, end = resolve_range(conn, from_date, to_date, tz_name=tz_name)
     names = sorted({s["event"] for s in steps})
     placeholders = ",".join("?" for _ in names)
     by_client = defaultdict(list)
+    bots = set()
     for s in conn.execute(
-        "SELECT client_id, session_id, start_ts, end_ts FROM sessions ORDER BY client_id, start_ts"
+        "SELECT client_id, session_id, start_ts, end_ts, bot_suspect FROM sessions ORDER BY client_id, start_ts, rowid"
     ).fetchall():
         by_client[s["client_id"]].append((s["start_ts"], s["end_ts"], s["session_id"]))
+        if exclude_bots and s["bot_suspect"]:
+            bots.add(s["session_id"])
     starts = {cid: [item[0] for item in items] for cid, items in by_client.items()}
     states = {}
     counts = [0] * len(steps)
@@ -238,6 +241,8 @@ def funnel(conn, steps=None, from_date=None, to_date=None, tz_name="UTC"):
                 sid = items[j][2]
             elif j + 1 < len(items) and items[j + 1][0] <= ts <= items[j + 1][1]:
                 sid = items[j + 1][2]
+        if sid in bots or (exclude_bots and sid is None):
+            continue
         if sid is None:
             sid = r["session_id"] or f"{cid}:{ts // 1000}"
         st = states.get(sid, 0)

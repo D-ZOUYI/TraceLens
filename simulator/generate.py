@@ -7,13 +7,21 @@ DAY_MS = 86400000
 SESSION_TAIL_MARGIN_MS = 15 * 60 * 1000
 
 CHANNELS = [
-    ("(direct)", "(none)", 0.28),
-    ("google", "organic", 0.22),
-    ("xiaohongshu", "social", 0.17),
-    ("wechat", "social", 0.10),
-    ("zhihu", "social", 0.08),
-    ("email", "email", 0.08),
+    ("(direct)", "(none)", 0.23),
+    ("google", "organic", 0.15),
+    ("xiaohongshu", "social", 0.13),
+    ("wechat", "social", 0.08),
+    ("zhihu", "social", 0.05),
+    ("email", "email", 0.06),
     ("bing", "organic", 0.07),
+    ("baidu", "organic", 0.04),
+    ("github.com", "referral", 0.05),
+    ("chatgpt.com", "referral", 0.04),
+    ("claude.ai", "referral", 0.02),
+    ("perplexity.ai", "referral", 0.02),
+    ("doubao.com", "referral", 0.02),
+    ("wx.mail.qq.com", "referral", 0.02),
+    ("reddit.com", "referral", 0.02),
 ]
 FIRST_TOUCH_CHANNELS = [
     ("xiaohongshu", "social", 0.65),
@@ -29,8 +37,9 @@ DEVICES = [
     ("mobile", "Chrome", "Android", 0.15),
 ]
 REGIONS = [
-    ("CN-上海", 0.25), ("CN-北京", 0.22), ("CN-广东", 0.20),
-    ("CN-浙江", 0.12), ("CN-四川", 0.10), ("CN-其他", 0.11),
+    ("CN-上海", 0.16), ("CN-北京", 0.13), ("CN-广东", 0.13),
+    ("CN-浙江", 0.07), ("CN-四川", 0.06), ("CN-其他", 0.07),
+    ("US", 0.13), ("GB", 0.05), ("DE", 0.03), ("HK", 0.05), ("JP", 0.04), ("SG", 0.05), ("", 0.03),
 ]
 CAMPAIGNS = {
     "xiaohongshu": "xiaohongshu_note",
@@ -184,7 +193,7 @@ def generate_events(weeks=12, seed=42, end_date=None):
                 client_id = f"{rng.randint(100000000, 999999999)}.{start_ms // 1000}"
                 if len(clients) < 6000:
                     clients.append(client_id)
-            convert = rng.random() < CONVERSION_PROB[source]
+            convert = rng.random() < CONVERSION_PROB.get(source, 0.055)
             events.extend(_session_events(rng, client_id, start_ms, source, medium, campaign,
                                           device, browser, os_, region, convert))
             if convert and rng.random() < 0.55:

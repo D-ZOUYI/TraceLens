@@ -19,6 +19,8 @@ const API_PORT = Number(arg("api-port", "8797"));
 const DEMO_PORT = Number(arg("demo-port", "8798"));
 const API = `http://127.0.0.1:${API_PORT}`;
 const DEMO = `http://127.0.0.1:${DEMO_PORT}`;
+// Use a desktop visitor UA for document requests and unload beacons alike.
+const VISITOR_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36";
 
 function findBrowser() {
   const candidates = [
@@ -88,6 +90,7 @@ async function launchBrowser() {
   const proc = spawn(exe, [
     "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
     "--disable-extensions", "--disable-background-networking", "--disable-sync",
+    `--user-agent=${VISITOR_AGENT}`,
     "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
   const wsUrl = await new Promise((resolve, reject) => {
@@ -179,6 +182,37 @@ async function main() {
     await go(API + "/", "/");
     const dashText = await evaluate(`document.body.innerText`);
     check("dashboard renders title", dashText.includes("TraceLens") && dashText.includes("概览"));
+    check("growth overview renders actual metrics", await waitUntil(
+      `Number(document.querySelector('#ov-kpis .kpi-val')?.textContent) > 0 && document.querySelectorAll('#ov-funnel .funnel-step').length === 3`));
+    check("dashboard loads the custom mark", await waitUntil(`document.querySelector('.brand-mark').naturalWidth > 0`));
+    const chartSelection = await evaluate(`(() => {
+      const plot = document.querySelector('#ov-chart [role="slider"]');
+      plot.focus();
+      plot.dispatchEvent(new KeyboardEvent('keydown', {key: 'Home'}));
+      return { index: plot.getAttribute('aria-valuenow'), readout: document.querySelector('#ov-chart time').dateTime };
+    })()`);
+    check("trend date can be read with the keyboard", chartSelection.index === "1" &&
+      chartSelection.readout === (await api("/api/growth/overview")).range.from);
+    await evaluate(`document.querySelector('[data-tab="acquisition"]').click()`);
+    const growthReport = await api("/api/growth");
+    const growthReady = await waitUntil(
+      `document.querySelector('#acq-channel-bars').innerText.includes('小红书') && document.querySelector('#acq-first').innerText.includes('直接访问')`);
+    check("source and registration data reach growth UI", growthReady && growthReport.kpis?.signups === 1);
+    await evaluate(`document.querySelector('#channel-modes [data-channel="social"]').click()`);
+    check("channel chart filters the ranking", await waitUntil(`document.querySelector('#acq-channel-title').textContent.includes('社交') &&
+      document.querySelector('#acq-channel-bars .bar-row').innerText.includes('小红书') &&
+      !document.querySelector('#acq-channel-bars').innerText.includes('直接访问')`));
+    await evaluate(`document.querySelector('[data-region="source"]').click()`);
+    check("platform market is independent from visitor country", await waitUntil(
+      `document.querySelector('#acq-regions th').textContent === '平台归属'`));
+    await evaluate(`document.querySelector('[data-days="7"]').click()`);
+    check("7-day preset updates the data range", await waitUntil(`(() => {
+      const [from, to] = document.querySelector('#acq-range').textContent.split(' 至 ');
+      return to && Date.parse(to.slice(0, 10)) - Date.parse(from) === 6 * 86400000;
+    })()`));
+    await evaluate(`document.querySelector('[data-tab="seo"]').click()`);
+    check("SEO distinguishes missing data from zero", await waitUntil(
+      `document.querySelector('#seo-google').innerText.includes('等待 Google 收录快照')`));
     await evaluate(`document.querySelector('[data-tab="quality"]').click()`);
     await sleep(600);
     const qText = await evaluate(`document.querySelector('#tab-quality').innerText`);

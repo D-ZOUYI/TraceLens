@@ -69,6 +69,18 @@ CREATE TABLE IF NOT EXISTS collect_counters (
     name TEXT PRIMARY KEY,
     value INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS crawler_requests (
+    request_id TEXT NOT NULL,
+    request_ts INTEGER NOT NULL,
+    agent TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (request_id, request_ts, agent, path)
+);
+CREATE TABLE IF NOT EXISTS seo_snapshots (
+    as_of TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
 """
 
 INDEXES = """
@@ -82,6 +94,7 @@ CREATE INDEX IF NOT EXISTS idx_events_name_ts ON events(event_name, event_ts, pa
 CREATE INDEX IF NOT EXISTS idx_events_ts_name ON events(event_ts, event_name, client_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_start ON sessions(start_ts);
 CREATE INDEX IF NOT EXISTS idx_sessions_client ON sessions(client_id);
+CREATE INDEX IF NOT EXISTS idx_crawler_requests_ts ON crawler_requests(request_ts);
 """
 
 INSERT_SQL = """INSERT OR IGNORE INTO events (

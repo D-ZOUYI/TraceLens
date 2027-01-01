@@ -12,6 +12,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from collector.crawler_logs import identify_agent
 from . import config
 from .sessions import derive_sessions
 
@@ -20,10 +21,11 @@ BOT_RE = re.compile(
     re.IGNORECASE,
 )
 ENGAGED_MS = 10000
+BOT_RULES_VERSION = "2"
 
 
 def is_bot_ua(user_agent):
-    return bool(user_agent and BOT_RE.search(user_agent))
+    return bool(user_agent and (BOT_RE.search(user_agent) or identify_agent(user_agent)))
 
 
 @lru_cache(maxsize=32)
@@ -182,6 +184,7 @@ def refresh_rollups(conn, tz_name="UTC", dates=None):
     store.set_meta(conn, "rollup_tz", tz_name)
     store.set_meta(conn, "rollup_event_count", store.get_event_count(conn))
     store.set_meta(conn, "rollup_config_sig", config.conversion_signature(conn))
+    store.set_meta(conn, "rollup_bot_rules", BOT_RULES_VERSION)
     conn.commit()
     return len(rows)
 
@@ -201,10 +204,11 @@ def ensure_rollups(conn, tz_name="UTC"):
     if event_count > 0 and session_count == 0:
         rebuild_sessions(conn)
         rebuilt = True
-    config_changed = store.get_meta(conn, "rollup_config_sig") != config.conversion_signature(conn)
-    if config_changed:
+    rules_changed = (store.get_meta(conn, "rollup_config_sig") != config.conversion_signature(conn)
+                     or store.get_meta(conn, "rollup_bot_rules") != BOT_RULES_VERSION)
+    if rules_changed and not rebuilt:
         rebuild_sessions(conn)
-    if (config_changed or rebuilt
+    if (rules_changed or rebuilt
             or store.get_meta(conn, "rollup_tz") != tz_name
             or store.get_meta(conn, "rollup_event_count") != str(event_count)):
         refresh_rollups(conn, tz_name)
