@@ -5,43 +5,45 @@
 ## 数据流
 
 ```
-演示站点 (:8788) --lens.js--> 采集服务 (:8787 /g/collect) --> SQLite (data/analytics.db)
-                                                                    |
-                                     看板 (:8787) <-- 分析引擎 <--+
+目标网站 ── lens.js ──→ POST /g/collect ──→ 该站点的 SQLite 数据库
+                                                  │
+                            看板和 JSON API ←── 分析引擎
 ```
 
-- **采集脚本** `snippet/lens.js`：在浏览器内生成 client id（`_wl` cookie，`WL1.<random>.<ts>`）、维护会话（30 分钟超时 / 来源变化开新会话）、采集 `session_start`、`page_view`、`user_engagement`、`scroll`、`click`，并通过 `navigator.sendBeacon` 以 `text/plain` 上报到 `/g/collect`（不可用时降级 `fetch` GET）。
-- **采集服务** `collector/server.py`：Python 标准库 `ThreadingHTTPServer`。`GET/POST /g/collect` 接收上报（支持 CORS），`/api/*` 提供只读聚合接口、配置（`GET/POST /api/config`）与模拟/重置操作，`/` 托管看板静态文件；`DemoHandler` 在另一端口托管演示站点并动态提供 `/config.js` 与 `/lens.js`。
-- **存储** `collector/store.py`：SQLite。原始表 `events`（含 `event_id`、`user_agent`，见 [protocol.md](protocol.md) 第 6 节）；派生表 `sessions`（服务端权威会话化）、`daily_rollups`（日汇总）；辅助表 `meta`、`collect_counters`。原始事件是唯一事实来源，派生表可随时由 `scripts/run.py rebuild` 重建；`source_type` 区分 `live`（真实采集）与 `simulated`（合成日志）。
+- **采集脚本** `snippet/lens.js` 生成浏览器访客 ID，维护浏览器会话，把事件与 `eid` 一起写入待发送队列。页面可见时通过 `fetch` POST 发送，收到成功响应后移出队列。页面隐藏或卸载时通过 Beacon 补发尚未发送的事件。重试沿用原 `eid`。
+- **采集服务** `collector/server.py` 使用 Python 标准库 `ThreadingHTTPServer`。`/g/collect` 支持 GET、POST 和跨域采集。`/api/*` 提供报表、运行时配置与模拟或重置操作。已绑定的数据库拒绝缺少 `tid` 或站点不匹配的上报。
+- **存储** `collector/store.py` 将原始事件写入 `events`，分析层可从原始事件重建 `sessions` 和 `daily_rollups`。`meta` 保存站点绑定、配置和导入状态，`collect_counters` 保存采集计数。浏览器事件、爬虫日志和 SEO 快照均标记数据来源。
 - **分析引擎** `analytics/`：
   - `sessions.py`：会话化规则（纯函数；同一秒内多次开新会话用 `#2`、`#3` 消歧）。
-  - `session_store.py`：权威会话重建 `rebuild_sessions`（支持按 client 增量重建，迟到/乱序安全）、日汇总 `refresh_rollups`、时区工具与 `attach_session_ids`。
+  - `session_store.py` 按访客重建会话及日汇总，并用来源和原始事件顺序确定会话归属。
   - `quality.py`：数据质量报告（采集守恒、缺失率、到达延迟、机器人标记、会话分歧）。
   - `metrics.py`：概览、实时、获客、漏斗、周留存、原始事件、状态。
+  - `growth.py` 提供数据总览、国内外流量、渠道分类和首次来源注册。`seo.py` 将公开模型目录与站点快照关联。
   - `attribution.py`：四种归因模型、基于 eligible 触点的位置分布与规则解释器。
   - `definitions.py`：转化事件、默认漏斗、指标口径文案（默认值）。
   - `config.py`：运行时配置（漏斗步骤/标题、转化事件），覆盖值存于 `meta` 表；提供校验、配置签名与动态口径说明。保存配置后服务端自动重建 `sessions` 与 `daily_rollups`；`ensure_rollups` 也会在配置签名变化时自动重建。
 - **看板** `dashboard/`：原生 HTML/CSS/JS，SVG 折线图，无构建、无 CDN。
-- **演示站点** `demo_site/`：多页静态站点，带 utm 渠道入口、`data-track` 埋点与转化页。
+- **演示站点** `demo_site/` 包含带 UTM 的入口、`data-track` 埋点和转化页。用 `--db data/demo.db --site WL-DEMO` 启动单独的演示实例以体验采集。
 - **合成数据** `simulator/generate.py`：固定随机种子，12 周多渠道多触点日志。
-- **命令行** `scripts/run.py`：`serve` / `simulate` / `reset` / `test`。
+- **命令行** `scripts/run.py` 支持启动、模拟、重置、重建、导入爬虫与 SEO 数据、同步模型目录，以及运行单测。
 
 ## 端口
 
 | 端口 | 服务 |
 | --- | --- |
 | 8787 | 看板、`/g/collect`、`/api/*`、`/lens.js` |
-| 8788 | 演示站点（`/config.js` 动态注入采集地址，`/lens.js` 转发采集脚本） |
+| 8788 | 演示站点。以 `--site WL-DEMO` 启动后，`/config.js` 和 `/lens.js` 提供启用采集的配置与脚本 |
 
 ## 请求处理流程
 
-1. 浏览器加载演示站点页面，`/config.js` 注入采集端点，`/lens.js` 生成/读取 `_wl` client id 并按会话规则发送事件。
-2. 事件以 `text/plain` 表单串经 `sendBeacon` 发到 `POST /g/collect`；服务端解析为统一事件记录后写入 SQLite，返回 `204`。
-3. 看板通过 `/api/overview`、`/api/realtime`、`/api/acquisition`、`/api/behavior`、`/api/retention`、`/api/attribution` 等接口读取聚合结果，前端用原生 JS 渲染表格与 SVG 图表。
-4. 「数据质量」页展示采集守恒、缺失率、到达延迟、机器人标记与会话分歧；「数据与口径」页提供合成数据生成、清空事件、指标口径与原始事件查看。
-5. 每条 live 事件入库后只重建该 client 的会话并刷新受影响的本地日期汇总，因此迟到/乱序事件会得到正确的会话归属。
+1. 站点配置采集地址和站点 ID。浏览器读取或生成 `_wl` 访客 ID，把事件以表单串发到 `POST /g/collect`。
+2. 服务端验证站点，按 `eid` 去重，并将事件写入 SQLite。成功入库或已收到相同事件时返回 `204`。
+3. 新事件入库后重建该访客的会话，并刷新事件发生日及重建前后的会话开始日。派生更新失败时保留原始事件，下次读取派生报表时重建。
+4. 看板通过 `/api/growth/overview`、`/api/growth`、`/api/seo`、`/api/attribution` 等接口读取报表。支持日期筛选的页签共用同一时间范围。
+5. 数据质量页显示采集守恒、上报偏差、缺失字段、疑似机器人和会话分歧。流量渠道、AI 取页日志和站点 SEO 快照各自按来源汇总。
 
 ## 开发与验证脚本
 
-- `python scripts/benchmark.py`：[docs/performance.md](performance.md) 的性能基准（112k 事件）。
-- `node scripts/e2e_browser.mjs`：真实浏览器（headless Chrome/Edge + CDP）端到端：点完演示站点漏斗，校验采集接口、漏斗、归因、数据质量与看板渲染。
+- `python scripts/run.py test` 覆盖旧库升级、Windows 无时区数据启动、数据来源隔离和报表口径。
+- `node scripts/e2e_browser.mjs` 使用无头 Chrome 或 Edge 验证演示漏斗、断连重试、归因乱序、日期筛选和手机图表。
+- [历史性能基线](performance.md) 记录了旧版测试结果与当前基准脚本的限制。

@@ -45,19 +45,25 @@ TraceLens 把采集脚本、HTTP 采集服务、SQLite 和中文看板放在同�
 
 使用 **Python 3.12+**。以下命令在独立的 `data/demo.db` 中生成 12 周的演示事件。
 
+默认 `UTC` 时区只需 Python 标准库。系统缺少时区数据且需要使用 `Asia/Shanghai` 等时区时，运行 `python -m pip install tzdata`。
+
 ```bash
 git clone https://github.com/D-ZOUYI/TraceLens.git
 cd TraceLens
 python scripts/run.py simulate --db data/demo.db
-python scripts/run.py serve --db data/demo.db
+python scripts/run.py serve --db data/demo.db --site WL-DEMO
 ```
 
-- 打开[数据看板](http://127.0.0.1:8787/)，浏览模拟的趋势和渠道数据。
+- 打开[数据看板](http://127.0.0.1:8787/)，选择「模拟数据」浏览示例趋势和渠道。
 - 打开[演示站点](http://127.0.0.1:8788/)，选一个带渠道标签的入口并完成注册。回到「实时」页就能看到刚从浏览器采集的事件。
 
 ## 接入自己的网站
 
 运行 `python scripts/run.py serve` 使用默认的 `data/analytics.db`，也可以用 `--db` 指定文件。服务默认监听 `127.0.0.1`。部署时，让反向代理为 `/lens.js` 和 `/g/collect` 提供访客可访问的 HTTPS 地址。
+
+每个站点使用自己的数据库。生产服务可用 `python scripts/run.py serve --db data/my-site.db --site MY-SITE` 预先绑定，采集脚本中的 `site` 填同一个值。演示站继续使用独立的演示数据库。
+
+升级前备份原 SQLite 数据库。已有实际采集事件且尚未绑定的数据库，首次启动须用 `--site` 指定原站点 ID。演示采集使用独立数据库和 `--site WL-DEMO`。升级日志来源和模型缓存的步骤见 [v0.4.0 更新说明](CHANGELOG.md)。
 
 在网站公共模板中加入下面的代码。把域名换成采集服务地址，并填入自己的站点标识。
 

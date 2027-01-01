@@ -45,19 +45,25 @@ TraceLens includes a browser tracker, an HTTP collector, a SQLite database, and 
 
 Use **Python 3.12+**. The demo uses its own SQLite file and seeds 12 weeks of synthetic events.
 
+The default `UTC` time zone uses the standard library. If your system has no time zone data and you want a named zone such as `Asia/Shanghai`, run `python -m pip install tzdata`.
+
 ```bash
 git clone https://github.com/D-ZOUYI/TraceLens.git
 cd TraceLens
 python scripts/run.py simulate --db data/demo.db
-python scripts/run.py serve --db data/demo.db
+python scripts/run.py serve --db data/demo.db --site WL-DEMO
 ```
 
-- Open the [dashboard](http://127.0.0.1:8787/) to explore the sample trends and channels.
+- Open the [dashboard](http://127.0.0.1:8787/) and select **模拟数据** (simulated data) to explore the sample trends and channels.
 - Open the [demo site](http://127.0.0.1:8788/), follow a tagged source link, and complete a signup. The **实时** tab shows the events from that browser visit.
 
 ## Connect your website
 
 Run `python scripts/run.py serve` to use the default `data/analytics.db`, or provide a separate file with `--db`. Put the collector behind your site's reverse proxy and give visitors an HTTPS URL for `/lens.js` and `/g/collect`. The service listens on `127.0.0.1` by default.
+
+Use a separate database per site. To bind a production database on startup, run `python scripts/run.py serve --db data/my-site.db --site MY-SITE` and use the same `site` in the tracker. Keep the demo site on its own database.
+
+Back up your SQLite database before upgrading. If it already contains live events and has no site binding, supply its original site ID with `--site` on first startup. Enable demo tracking on a separate database with `--site WL-DEMO`. See the [v0.4.0 changelog](CHANGELOG.md) for log provenance and model cache upgrade steps.
 
 Add the tracker to your site's shared template. Set `site` and replace the example host with your collector URL.
 

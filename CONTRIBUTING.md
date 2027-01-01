@@ -4,20 +4,22 @@
 
 ## 开发环境
 
-- Python 3.12+（仅使用标准库，无需安装依赖）
+- 默认 UTC 使用 Python 3.12+ 标准库。其他时区在系统缺少时区数据时需要 `tzdata`。
+- 浏览器回归需要 Node.js 22+ 与本机 Chrome 或 Edge。
 
 ## 本地运行与测试
 
 ```bash
-python scripts/run.py test        # 全部单元测试
-python scripts/run.py simulate    # 写入 12 周合成数据
-python scripts/run.py serve       # 看板 http://127.0.0.1:8787/ ，演示站点 http://127.0.0.1:8788/
+python scripts/run.py test
+node scripts/e2e_browser.mjs
+python scripts/run.py simulate --db data/demo.db
+python scripts/run.py serve --db data/demo.db --site WL-DEMO
 ```
 
 ## 提交规范
 
 1. 从主分支拉新分支，例如 `feat/attribution-filters`。
-2. 提交前确保 `python scripts/run.py test` 通过。
+2. 提交前运行 `python scripts/run.py test` 和 `node scripts/e2e_browser.mjs`。
 3. 提交信息使用 `feat:` / `fix:` / `docs:` / `test:` / `chore:` 前缀，一次提交只做一件事。
 4. 涉及指标或采集口径的改动，同步更新 `docs/protocol.md` 与 `docs/metric-definitions.md`。
 5. 新增行为先写失败测试，再实现。
