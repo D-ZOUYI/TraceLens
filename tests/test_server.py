@@ -277,12 +277,12 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 204)
         self.assertEqual(headers.get("Access-Control-Allow-Origin"), "*")
 
-    def test_09_demo_config_points_at_api_port(self):
+    def test_09_demo_config_does_not_track_without_an_explicit_demo_site(self):
         status, body, headers = self._request(self.demo_base + "/config.js")
         self.assertEqual(status, 200)
         self.assertIn("javascript", headers.get("Content-Type", ""))
         self.assertIn("window.TRACELENS_CONFIG", body)
-        self.assertIn(f"http://127.0.0.1:{self.api_port}/g/collect", body)
+        self.assertNotIn("/g/collect", body)
 
 
 if __name__ == "__main__":

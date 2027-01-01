@@ -25,8 +25,11 @@ def _rebuild(conn, tz):
 
 
 def cmd_serve(args):
-    serve(db_path=args.db, port=args.port, demo_port=args.demo_port,
-          open_browser=args.open, tz=args.tz, trust_edge_country=args.trust_edge_country)
+    try:
+        serve(db_path=args.db, port=args.port, demo_port=args.demo_port,
+              open_browser=args.open, tz=args.tz, trust_edge_country=args.trust_edge_country, site=args.site)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
 
 
 def cmd_simulate(args):
@@ -66,9 +69,9 @@ def cmd_import(args):
         with closing(store.connect(args.db)) as conn, args.file.open(encoding="utf-8-sig") as source:
             store.init_db(conn)
             if args.command == "import-crawlers":
-                result = crawler_logs.import_lines(conn, source)
+                result = crawler_logs.import_lines(conn, source, source_type=args.source_type, reclassify=args.reclassify)
             else:
-                result = seo.import_snapshot(conn, json.load(source))
+                result = seo.import_snapshot(conn, json.load(source), source_type=args.source_type)
     except (OSError, ValueError) as exc:
         sys.exit(str(exc))
     print(json.dumps(result, ensure_ascii=False))
@@ -96,6 +99,7 @@ def build_parser():
 
     s = sub.add_parser("serve", help="启动看板、采集服务与演示站点")
     s.add_argument("--db", default=None, help="SQLite 路径（默认 data/analytics.db）")
+    s.add_argument("--site", default=None, help="将此数据库绑定到指定站点 ID（须与采集脚本的 site 一致）")
     s.add_argument("--port", type=int, default=8787, help="看板/采集/API 端口")
     s.add_argument("--demo-port", type=int, default=8788, help="演示站点端口")
     s.add_argument("--tz", default=DEFAULT_TZ, help="站点时区（默认 TRACELENS_TZ 或 UTC）")
@@ -124,6 +128,9 @@ def build_parser():
         s = sub.add_parser(command, help=help_text)
         s.add_argument("file", type=Path)
         s.add_argument("--db", default=None)
+        s.add_argument("--source-type", choices=store.EVENT_SOURCES, default="live")
+        if command == "import-crawlers":
+            s.add_argument("--reclassify", action="store_true", help="将文件中已导入的请求改为指定来源")
         s.set_defaults(func=cmd_import)
 
     s = sub.add_parser("refresh-models", help="同步 models.dev 和 OpenRouter 最新模型")

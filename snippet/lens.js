@@ -6,7 +6,14 @@
   var region = cfg.region || "";
   var SESSION_TIMEOUT_MS = 30 * 60 * 1000;
   var QUEUE_KEY = "_wl_queue";
+  var QUEUE_PREFIX = QUEUE_KEY + ":" + encodeURIComponent(site) + ":" + encodeURIComponent(endpoint) + ":";
   var QUEUE_MAX = 50;
+  var QUEUE_TTL_MS = 24 * 60 * 60 * 1000;
+  var fallbackQueue = new Map();
+  var inFlight = new Set();
+  var beaconed = new Set();
+  var retryTimer;
+  var retryDelay = 1000;
 
   function newEventId() {
     try {
@@ -121,35 +128,97 @@
       .join("&");
   }
 
-  function loadQueue() {
+  function savePending(id, event) {
     try {
-      var q = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
-      return Array.isArray(q) ? q : [];
-    } catch (e) { return []; }
-  }
-  function saveQueue(q) {
-    try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q.slice(-QUEUE_MAX))); } catch (e) {}
-  }
-  function enqueue(body) {
-    var q = loadQueue();
-    q.push({ body: body, ts: Date.now() });
-    saveQueue(q);
-  }
-  function beacon(body) {
-    if (!navigator.sendBeacon) return false;
-    try {
-      return navigator.sendBeacon(endpoint, new Blob([body], { type: "text/plain;charset=UTF-8" }));
-    } catch (e) { return false; }
-  }
-  function flushQueue() {
-    if (!navigator.sendBeacon) return;
-    var q = loadQueue();
-    if (!q.length) return;
-    var remaining = [];
-    for (var i = 0; i < q.length; i++) {
-      if (!beacon(q[i].body)) remaining.push(q[i]);
+      localStorage.setItem(QUEUE_PREFIX + id, JSON.stringify(event));
+      return true;
+    } catch (e) {
+      fallbackQueue.set(id, event);
+      return false;
     }
-    saveQueue(remaining);
+  }
+
+  function removePending(id) {
+    fallbackQueue.delete(id);
+    beaconed.delete(id);
+    try { localStorage.removeItem(QUEUE_PREFIX + id); } catch (e) {}
+  }
+
+  function restoreLegacyQueue() {
+    try {
+      var queue = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
+      if (!Array.isArray(queue) || !queue.length) return;
+      var remaining = queue.filter(function (event) {
+        if (!event || typeof event.body !== "string") return false;
+        var fields = new URLSearchParams(event.body);
+        if (fields.get("tid") !== site) return true;
+        var id = fields.get("eid") || newEventId();
+        fields.set("eid", id);
+        return !savePending(id, { body: fields.toString(), ts: event.ts || Date.now() });
+      });
+      if (remaining.length) localStorage.setItem(QUEUE_KEY, JSON.stringify(remaining));
+      else localStorage.removeItem(QUEUE_KEY);
+    } catch (e) {}
+  }
+
+  function pendingEvents() {
+    var events = new Map(fallbackQueue);
+    try {
+      Object.keys(localStorage).forEach(function (key) {
+        if (!key.startsWith(QUEUE_PREFIX)) return;
+        var id = key.slice(QUEUE_PREFIX.length);
+        var event;
+        try { event = JSON.parse(localStorage.getItem(key)); } catch (e) {}
+        if (event && typeof event.body === "string" && Number.isFinite(event.ts)) events.set(id, event);
+        else removePending(id);
+      });
+    } catch (e) {}
+    var cutoff = Date.now() - QUEUE_TTL_MS;
+    var ordered = Array.from(events).sort(function (a, b) { return a[1].ts - b[1].ts; });
+    return ordered.filter(function (entry, index) {
+      if (index >= ordered.length - QUEUE_MAX && entry[1].ts >= cutoff) return true;
+      removePending(entry[0]);
+      return false;
+    });
+  }
+
+  function scheduleRetry() {
+    if (retryTimer || navigator.onLine === false || document.visibilityState === "hidden") return;
+    retryTimer = setTimeout(flushQueue, retryDelay);
+    retryDelay = Math.min(retryDelay * 2, 60000);
+  }
+
+  function deliver(id, event) {
+    if (inFlight.has(id) || navigator.onLine === false) return;
+    if (typeof fetch !== "function") {
+      sendBeaconOnce(id, event);
+      return;
+    }
+    inFlight.add(id);
+    fetch(endpoint, { method: "POST", body: event.body, keepalive: true }).then(function (response) {
+      var rejected = response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status);
+      if (response.ok || rejected) {
+        removePending(id);
+        if (response.ok) retryDelay = 1000;
+      } else {
+        scheduleRetry();
+      }
+    }).catch(scheduleRetry).finally(function () { inFlight.delete(id); });
+  }
+
+  function sendBeaconOnce(id, event) {
+    if (inFlight.has(id) || beaconed.has(id) || navigator.onLine === false || !navigator.sendBeacon) return;
+    try {
+      if (navigator.sendBeacon(endpoint, new Blob([event.body], { type: "text/plain;charset=UTF-8" }))) beaconed.add(id);
+    } catch (e) {}
+  }
+
+  function flushQueue() {
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = undefined;
+    if (document.visibilityState === "hidden") return;
+    beaconed.clear();
+    pendingEvents().forEach(function (entry) { deliver(entry[0], entry[1]); });
   }
 
   function send(eventName, params, engagementMs) {
@@ -176,25 +245,17 @@
       "ep.region": region
     };
     Object.keys(params || {}).forEach(function (k) { data["ep." + k] = params[k]; });
-    var body = encode(data);
-    if (navigator.onLine === false) {
-      enqueue(body);
-      return;
-    }
-    if (navigator.sendBeacon) {
-      if (beacon(body)) return;
-      // Beacon rejected (false/exception): keep the same event body (same eid)
-      // in the local queue; retry on next load or when back online.
-      enqueue(body);
-      return;
-    }
-    try {
-      fetch(endpoint + "?" + body, { method: "GET", mode: "no-cors", keepalive: true }).catch(function () {});
-    } catch (e) {}
+    var event = { body: encode(data), ts: Date.now() };
+    savePending(data.eid, event);
+    pendingEvents();
+    if (document.visibilityState === "hidden") sendBeaconOnce(data.eid, event);
+    else deliver(data.eid, event);
   }
 
+  restoreLegacyQueue();
   flushQueue();
   window.addEventListener("online", flushQueue);
+  window.addEventListener("pageshow", flushQueue);
 
   if (isNewSession) send("session_start", {}, 0);
   send("page_view", {}, 0);
@@ -214,11 +275,18 @@
       engagedMs = 0;
     }
   }
+  function flushOnExit() {
+    flushEngagement();
+    pendingEvents().forEach(function (entry) { sendBeaconOnce(entry[0], entry[1]); });
+  }
   document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "hidden") flushEngagement();
-    else lastTick = Date.now();
+    if (document.visibilityState === "hidden") flushOnExit();
+    else {
+      lastTick = Date.now();
+      flushQueue();
+    }
   });
-  window.addEventListener("pagehide", flushEngagement);
+  window.addEventListener("pagehide", flushOnExit);
   window.addEventListener("scroll", function () {
     if (scrollSent) return;
     var doc = document.documentElement;

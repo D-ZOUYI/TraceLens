@@ -74,7 +74,7 @@ class SimulatorTest(unittest.TestCase):
         conn = store.connect(":memory:")
         store.init_db(conn)
         columns = {row[1] for row in conn.execute("PRAGMA table_info(events)")}
-        expected = columns - {"id", "received_at", "event_id", "user_agent"}
+        expected = columns - {"id", "received_at", "event_id", "user_agent", "client_event_ts"}
         self.assertEqual(len(expected), 18)
         for e in evs:
             self.assertEqual(set(e), expected)

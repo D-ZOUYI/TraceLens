@@ -1,14 +1,16 @@
 """HTTP servers: dashboard + collector API on one port, demo site on another."""
 import json
 import threading
+import time
 import webbrowser
+from contextlib import closing
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import store
-from .collect import parse_collect
+from . import __version__, store
+from .collect import MAX_CLOCK_SKEW_MS, normalize_site, parse_collect
 from analytics import attribution, channels, config, definitions, growth, metrics, quality, seo, session_store
 from simulator.generate import generate_events
 
@@ -16,6 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DASHBOARD_DIR = REPO_ROOT / "dashboard"
 SNIPPET_DIR = REPO_ROOT / "snippet"
 DEMO_DIR = REPO_ROOT / "demo_site"
+DEMO_SITE = "WL-DEMO"
 
 MAX_BODY_BYTES = 1024 * 1024
 MAX_DRAIN_BYTES = 8 * MAX_BODY_BYTES
@@ -36,11 +39,23 @@ CONTENT_TYPES = {
 
 
 def _pct_change(prev, cur):
-    if cur is None:
+    if cur is None or not prev:
         return None
-    if not prev:
-        return None if not cur else 100.0
     return round((cur - prev) / prev * 100, 1)
+
+
+class SiteMismatch(ValueError):
+    pass
+
+
+def _bind_site(conn, site, *, explicit=False):
+    bound = store.get_meta(conn, store.SITE_META_KEY)
+    if bound is not None and bound != site:
+        raise SiteMismatch("tid must match the database's configured site")
+    if bound is None and site is not None:
+        if site == DEMO_SITE and not explicit:
+            raise SiteMismatch("WL-DEMO requires an explicit --site WL-DEMO binding")
+        store.set_meta(conn, store.SITE_META_KEY, site)
 
 
 class ApiHandler(BaseHTTPRequestHandler):
@@ -48,7 +63,7 @@ class ApiHandler(BaseHTTPRequestHandler):
     demo_port = 8788
     tz = "UTC"
     trust_edge_country = False
-    server_version = "TraceLens/0.2"
+    server_version = f"TraceLens/{__version__}"
 
     def log_message(self, fmt, *args):
         pass
@@ -122,28 +137,35 @@ class ApiHandler(BaseHTTPRequestHandler):
         event["user_agent"] = (user_agent or "")[:500] or None
         conn = self._connect()
         try:
-            inserted = store.insert_event(conn, event)
-            store.bump_counter(conn, "received")
-            store.bump_counter(conn, "inserted" if inserted else "duplicate")
-            conn.commit()
-            if inserted:
-                # Authoritative sessionization: rebuild this client only, then
-                # refresh the affected local dates (late/out-of-order safe).
+            with conn:
+                # Start the write transaction before checking or claiming the database's site.
+                store.bump_counter(conn, "received")
+                _bind_site(conn, event["site"])
+                inserted = store.insert_event(conn, event)
+                store.bump_counter(conn, "inserted" if inserted else "duplicate")
+                if not inserted:
+                    return
+                conn.execute("SAVEPOINT rebuild_event_rollups")
                 try:
-                    session_store.rebuild_sessions(conn, event["client_id"])
+                    # Include dates that lose a session when a late event changes its start.
+                    client = (event["client_id"],)
+                    query = "SELECT start_ts FROM sessions WHERE client_id = ?"
                     dates = {session_store.local_date(event["event_ts"], self.tz)}
-                    for r in conn.execute(
-                        "SELECT start_ts FROM sessions WHERE client_id = ?", (event["client_id"],)
-                    ).fetchall():
-                        dates.add(session_store.local_date(r["start_ts"], self.tz))
-                    session_store.refresh_rollups(conn, self.tz, dates=dates)
+                    dates.update(session_store.local_date(row["start_ts"], self.tz) for row in conn.execute(query, client))
+                    session_store.rebuild_sessions(conn, event["client_id"], commit=False)
+                    dates.update(session_store.local_date(row["start_ts"], self.tz) for row in conn.execute(query, client))
+                    session_store.refresh_rollups(conn, self.tz, dates=dates, commit=False)
                 except Exception:
-                    # Raw event is stored; derived tables self-heal on next ensure_rollups.
-                    pass
+                    # Keep the accepted raw event and rebuild both derived tables on the next read.
+                    conn.execute("ROLLBACK TO rebuild_event_rollups")
+                    store.set_meta(conn, "rollup_sessions_dirty", "1")
+                finally:
+                    conn.execute("RELEASE rebuild_event_rollups")
         finally:
             conn.close()
 
     def _handle_collect(self, query_string, body):
+        received_ms = int(time.time() * 1000)
         try:
             event = parse_collect(query_string, body)
         except Exception:
@@ -153,11 +175,18 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._json({"error": "bad request" if event is None else "missing cid"}, 400)
             return
         try:
+            if event["event_ts"] > received_ms + MAX_CLOCK_SKEW_MS:
+                event["client_event_ts"] = event["event_ts"]
+                event["event_ts"] = received_ms
             if self.trust_edge_country:
                 edge_country, _ = channels.visitor_region(self.headers.get("CF-IPCountry"))
                 if edge_country:
                     event["region"] = edge_country
             self._insert(event, self.headers.get("User-Agent") or "")
+        except SiteMismatch as exc:
+            self._bump("received", "rejected")
+            self._error(409, str(exc))
+            return
         except Exception:
             self._bump("received", "rejected")
             self._json({"error": "bad request"}, 400)
@@ -194,34 +223,22 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._error(500, "internal error")
 
     @staticmethod
-    def _attribution_events(conn):
-        """Build minimal input for attribution from authoritative sessions + conversion events."""
-        conversions = conn.execute(
-            "SELECT e.client_id, e.event_ts, e.event_name, e.source, s.session_id "
-            "FROM events e JOIN sessions s ON s.client_id = e.client_id "
-            "AND e.event_ts >= s.start_ts AND e.event_ts <= s.end_ts "
-            "WHERE e.event_name IN ('signup', 'purchase')"
-        ).fetchall()
-        if not conversions:
-            return []
-        clients = sorted({r["client_id"] for r in conversions})
-        placeholders = ",".join("?" for _ in clients)
-        events = []
-        for r in conn.execute(
-            "SELECT client_id, session_id, start_ts, source, medium, campaign FROM sessions "
-            f"WHERE client_id IN ({placeholders})", clients
-        ).fetchall():
-            events.append({
-                "client_id": r["client_id"], "session_id": r["session_id"], "event_ts": r["start_ts"],
-                "event_name": "__session__", "source": r["source"], "medium": r["medium"],
-                "campaign": r["campaign"],
-            })
-        for r in conversions:
-            events.append({
-                "client_id": r["client_id"], "session_id": r["session_id"], "event_ts": r["event_ts"],
-                "event_name": r["event_name"], "source": r["source"], "medium": "(none)", "campaign": "",
-            })
-        return events
+    def _attribution_events(conn, event_name, start_ms, end_ms, source_type):
+        """Return each eligible conversion and its visitor's eligible session starts."""
+        rows = conn.execute(f"""
+            WITH conversions AS (
+                SELECT e.client_id, e.source_type, s.session_id, e.event_ts, e.id AS event_order, e.event_name, s.source
+                FROM events e JOIN sessions s ON s.rowid = {session_store.EVENT_SESSION_ROWID}
+                WHERE e.event_name = ? AND e.event_ts BETWEEN ? AND ? AND s.bot_suspect = 0 AND ? IN ('all', e.source_type)
+            )
+            SELECT * FROM conversions
+            UNION ALL
+            SELECT s.client_id, s.source_type, s.session_id, s.start_ts, s.start_event_id, NULL, s.source
+            FROM (SELECT DISTINCT client_id, source_type FROM conversions) c
+            JOIN sessions s ON s.client_id = c.client_id AND s.source_type = c.source_type
+            WHERE s.bot_suspect = 0 AND s.start_ts BETWEEN ? AND ?
+        """, (event_name, start_ms, end_ms, source_type, start_ms - attribution.WINDOW_MS, end_ms))
+        return [dict(row) for row in rows]
 
     def _maybe_compare(self, q, fn):
         result = fn(q.get("from"), q.get("to"))
@@ -239,37 +256,42 @@ class ApiHandler(BaseHTTPRequestHandler):
     def _api_get_inner(self, path, q):
         if path in DATE_ENDPOINTS:
             self._check_dates(q.get("from"), q.get("to"))
+        source_type = q.get("source_type", "all")
+        if source_type not in ("all", *store.EVENT_SOURCES):
+            raise ValueError("source_type must be all, live or simulated")
         conn = self._connect()
         try:
             tz = self.tz
             if path == "/api/status":
-                self._json(metrics.status(conn, tz))
+                self._json({**metrics.status(conn, tz), "site": store.get_meta(conn, store.SITE_META_KEY)})
             elif path == "/api/overview":
                 self._json(self._maybe_compare(
                     q, lambda f, t: metrics.overview(conn, f, t, tz)))
             elif path == "/api/growth/overview":
                 days = self._int_param(q, "days", 30, 1, 366)
-                result = self._maybe_compare(q, lambda f, t: growth.overview(conn, f, t, tz, days))
-                result["funnel"] = growth.funnel(conn, result["range"]["from"], result["range"]["to"], tz)
+                result = self._maybe_compare(q, lambda f, t: growth.overview(conn, f, t, tz, days, source_type=source_type))
+                result["funnel"] = growth.funnel(conn, result["range"]["from"], result["range"]["to"], tz, source_type=source_type)
                 result["has_simulated"] = store.count_events(conn, "simulated") > 0
                 self._json(result)
             elif path == "/api/growth":
                 days = self._int_param(q, "days", 30, 1, 366)
-                self._json(growth.report(conn, q.get("from"), q.get("to"), tz, days))
+                self._json(growth.report(conn, q.get("from"), q.get("to"), tz, days, source_type=source_type))
             elif path == "/api/seo":
-                self._json(seo.report(conn))
+                self._json(seo.report(conn, source_type=source_type))
             elif path == "/api/realtime":
-                self._json(metrics.realtime(conn, self._int_param(q, "window", 30, 1, 1440)))
+                self._json(metrics.realtime(conn, self._int_param(q, "window", 30, 1, 1440), source_type=source_type))
             elif path == "/api/acquisition":
                 self._json(self._maybe_compare(
                     q, lambda f, t: metrics.acquisition(conn, f, t, tz)))
             elif path == "/api/behavior":
+                days = self._int_param(q, "days", 14, 1, 366)
                 self._json(self._maybe_compare(
-                    q, lambda f, t: metrics.behavior(conn, f, t, tz)))
+                    q, lambda f, t: metrics.behavior(conn, f, t, tz, source_type=source_type, days=days)))
             elif path == "/api/retention":
-                self._json(metrics.retention(conn, self._int_param(q, "weeks", 8, 1, 52), tz))
+                self._json(metrics.retention(conn, self._int_param(q, "weeks", 8, 1, 52), tz, source_type=source_type))
             elif path == "/api/quality":
-                self._json(quality.quality_report(conn, q.get("from"), q.get("to"), tz))
+                days = self._int_param(q, "days", 14, 1, 366)
+                self._json(quality.quality_report(conn, q.get("from"), q.get("to"), tz, days=days, source_type=source_type))
             elif path == "/api/config":
                 self._json(config.get_config(conn))
             elif path == "/api/config/templates":
@@ -286,13 +308,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json({"events": metrics.raw_events(conn, self._int_param(q, "limit", 100, 1, 1000))})
             elif path == "/api/attribution":
                 half_life = self._half_life_param(q)
+                days = self._int_param(q, "days", 14, 1, 366)
                 from_date, to_date, start_ms, end_ms = metrics.resolve_range(
-                    conn, q.get("from"), q.get("to"), tz_name=tz)
+                    conn, q.get("from"), q.get("to"), default_days=days, tz_name=tz,
+                    source_type=source_type, include_crawlers=True)
                 session_store.ensure_rollups(conn, tz)
-                events = self._attribution_events(conn)
+                event_name = q.get("event") or config.get_conversion_events(conn)[0]
+                events = self._attribution_events(conn, event_name, start_ms, end_ms, source_type)
                 result = attribution.compute_attribution(
                     events,
-                    conversion_event=q.get("event") or config.get_conversion_events(conn)[0],
+                    conversion_event=event_name,
                     from_ms=start_ms,
                     to_ms=end_ms,
                     half_life_days=half_life,
@@ -450,6 +475,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
 class DemoHandler(SimpleHTTPRequestHandler):
     api_port = 8787
+    tracking_enabled = False
 
     def log_message(self, fmt, *args):
         pass
@@ -479,12 +505,16 @@ class DemoHandler(SimpleHTTPRequestHandler):
                 self._text(target.read_text(encoding="utf-8"), "text/html; charset=utf-8")
                 return
         if path == "/config.js":
-            cfg = {"endpoint": f"http://127.0.0.1:{self.api_port}/g/collect",
-                   "site": "WL-DEMO", "region": "CN"}
+            cfg = {}
+            if self.tracking_enabled:
+                cfg = {"endpoint": f"http://127.0.0.1:{self.api_port}/g/collect", "site": DEMO_SITE, "region": "CN"}
             self._text("window.TRACELENS_CONFIG = " + json.dumps(cfg) + ";",
                        "application/javascript; charset=utf-8")
             return
         if path == "/lens.js":
+            if not self.tracking_enabled:
+                self._text("", "application/javascript; charset=utf-8")
+                return
             snippet = SNIPPET_DIR / "lens.js"
             if not snippet.is_file():
                 self.send_error(404)
@@ -495,24 +525,32 @@ class DemoHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
 
-def create_servers(db_path=None, port=8787, demo_port=8788, tz="UTC", *, trust_edge_country=False):
+def create_servers(db_path=None, port=8787, demo_port=8788, tz="UTC", *, trust_edge_country=False, site=None):
     session_store.get_zone(tz)  # validate timezone name early
-    conn = store.connect(db_path)
-    store.init_db(conn)
-    session_store.ensure_rollups(conn, tz)
-    conn.close()
+    site = normalize_site(site)
+    with closing(store.connect(db_path)) as conn:
+        store.init_db(conn)
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if site is not None:
+                _bind_site(conn, site, explicit=True)
+            elif store.get_meta(conn, store.SITE_META_KEY) is None and store.count_events(conn, "live"):
+                raise SiteMismatch("数据库已有实际采集事件，请用 --site 指定它们所属的站点 ID 后启动。")
+        session_store.ensure_rollups(conn, tz)
     api_cls = type("BoundApiHandler", (ApiHandler,),
                    {"db_path": db_path, "demo_port": demo_port, "tz": tz, "trust_edge_country": trust_edge_country})
     api_server = ThreadingHTTPServer(("127.0.0.1", port), api_cls)
     demo_cls = type("BoundDemoHandler", (DemoHandler,),
-                    {"api_port": api_server.server_address[1]})
+                    {"api_port": api_server.server_address[1], "tracking_enabled": site == DEMO_SITE})
     demo_server = ThreadingHTTPServer(
         ("127.0.0.1", demo_port), partial(demo_cls, directory=str(DEMO_DIR)))
     return api_server, demo_server
 
 
-def serve(db_path=None, port=8787, demo_port=8788, open_browser=False, tz="UTC", *, trust_edge_country=False):
-    api_server, demo_server = create_servers(db_path, port, demo_port, tz=tz, trust_edge_country=trust_edge_country)
+def serve(db_path=None, port=8787, demo_port=8788, open_browser=False, tz="UTC", *, trust_edge_country=False,
+          site=None):
+    api_server, demo_server = create_servers(db_path, port, demo_port, tz=tz,
+                                             trust_edge_country=trust_edge_country, site=site)
     api_port = api_server.server_address[1]
     demo_port = demo_server.server_address[1]
     demo_thread = threading.Thread(target=demo_server.serve_forever, daemon=True)

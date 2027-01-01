@@ -82,10 +82,10 @@ def _normalized_source(source):
 def _platform(source):
     host = source
     while host:
+        if GOOGLE_DOMAIN.fullmatch(host):
+            return ALIASES["google"] if host == source else (source, "referral", "overseas")
         if host in ALIASES and (host == source or "." in host):
             return ALIASES[host]
-        if GOOGLE_DOMAIN.fullmatch(host):
-            return ALIASES["google"]
         host = host.partition(".")[2]
     label, separator, suffix = source.rpartition(".")
     if not separator or not label:

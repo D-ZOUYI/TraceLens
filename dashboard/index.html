@@ -26,7 +26,13 @@
 </aside>
 <main>
   <header class="workspace-bar">
-    <span class="range-label" id="range-label">统计期间</span>
+    <label class="scope-control" id="data-scope-control">数据来源
+      <select id="data-scope" disabled>
+        <option value="live">实际采集</option>
+        <option value="simulated">模拟数据</option>
+        <option value="all">全部数据</option>
+      </select>
+    </label>
     <div class="range" id="range-controls">
       <div class="segmented" id="date-presets" aria-label="统计周期">
         <button type="button" data-days="7" aria-pressed="false">近 7 天</button>
@@ -43,10 +49,10 @@
     </div>
   </header>
   <p id="dashboard-error" class="error-banner" role="alert" hidden></p>
+  <p id="dashboard-loading" class="muted" role="status" hidden>正在读取所选数据…</p>
   <section id="tab-overview" class="tab active">
     <div class="page-heading">
       <div><h2>数据总览</h2><p class="muted" id="ov-range"></p></div>
-      <span class="data-badge" id="ov-simulated" hidden>数据库含合成数据</span>
     </div>
     <div id="ov-kpis" class="kpis headline-kpis" aria-live="polite"></div>
     <div class="grid2 overview-grid">
@@ -98,8 +104,8 @@
       </div>
       <div class="panel"><div class="panel-heading"><div><h3>首次来源注册归因</h3><p class="muted">按访客第一次出现的渠道分配注册</p></div></div><div id="acq-first" class="scroll-list"></div></div>
       <div class="panel"><h3>GEO 渠道</h3><p class="muted panel-note">从 AI 搜索和 AI 助手点进本站的访问</p><div id="acq-geo"></div></div>
-      <div class="panel"><h3>AI 助手打开的页面</h3><p class="muted panel-note">访问日志中的实时取页记录</p><div id="acq-ai" class="scroll-list"></div></div>
-      <div class="panel"><h3>爬虫访问明细</h3><div id="acq-crawlers" class="scroll-list"></div></div>
+      <div class="panel"><h3>AI 助手打开的页面</h3><p class="muted panel-note" id="acq-ai-sources"></p><div id="acq-ai" class="scroll-list"></div></div>
+      <div class="panel"><h3>爬虫访问明细</h3><p class="muted panel-note" id="acq-crawler-sources"></p><div id="acq-crawlers" class="scroll-list"></div></div>
       <div class="panel"><h3>获客落地页</h3><div id="acq-landing" class="scroll-list"></div></div>
     </div>
     <div class="panel"><h3>原始来源 / 媒介</h3><div id="acq-channels" class="scroll-list"></div></div>
@@ -120,6 +126,7 @@
   </section>
   <section id="tab-behavior" class="tab">
     <h2>行为</h2>
+    <p class="muted" id="beh-range"></p>
     <div class="panel"><h3 id="beh-funnel-title">漏斗</h3><div id="beh-funnel"></div></div>
     <div class="grid2">
       <div class="panel"><h3>热门页面</h3><div id="beh-pages"></div></div>
@@ -149,12 +156,13 @@
   </section>
   <section id="tab-quality" class="tab">
     <h2>数据质量</h2>
+    <p class="muted" id="q-range"></p>
     <div id="q-cards" class="kpis"></div>
     <div class="grid2">
       <div class="panel"><h3>采集守恒</h3><div id="q-ingest"></div></div>
       <div class="panel"><h3>事件与会话质量</h3><div id="q-detail"></div></div>
     </div>
-    <div class="panel"><h3>口径</h3><p class="muted">缺失字段率按 live 事件统计；到达延迟 = 服务端接收时间 − 事件时间；机器人按 User-Agent 关键词标记；会话分歧 = 客户端会话提示与服务端权威会话化不一致的会话数（标记但计入）。</p></div>
+    <div class="panel"><h3>口径</h3><p class="muted">采集诊断按实际采集事件统计。会话质量覆盖全部数据来源。到达延迟 = 服务端接收时间 − 事件时间。会话分歧表示浏览器提示与服务端划分不一致。</p></div>
   </section>
   <section id="tab-data" class="tab">
     <h2>数据与口径</h2>

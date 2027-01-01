@@ -20,6 +20,7 @@ STRING_FIELDS = (
 
 INT64_MAX = 2 ** 63 - 1
 MAX_EVENT_TS = 4102444800000  # 2100-01-01T00:00:00Z in milliseconds
+MAX_CLOCK_SKEW_MS = 5 * 60 * 1000
 MAX_ENGAGEMENT_MSEC = 86400000  # 24 hours
 
 
@@ -42,6 +43,13 @@ def _clean_str(value):
     if not isinstance(value, str):
         value = str(value)
     return value.encode("utf-8", "replace").decode("utf-8")
+
+
+def normalize_site(value):
+    site = (value or "").strip()
+    if site and (len(site) > 128 or not site.isprintable()):
+        raise ValueError("tid must be at most 128 printable characters")
+    return site or None
 
 
 def _stringify(value):
@@ -102,6 +110,7 @@ def normalize(raw):
     event = {
         "event_name": en,
         "client_id": raw.get("cid") or "",
+        "site": normalize_site(raw.get("tid")),
         "session_id": raw.get("sid"),
         "event_id": _clean_str(event_id) if event_id else None,
         "event_ts": event_ts,

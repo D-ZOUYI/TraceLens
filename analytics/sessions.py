@@ -54,6 +54,7 @@ def derive_sessions(events, timeout_ms=SESSION_TIMEOUT_MS):
     Contract:
     - `events` may contain dicts or mappings (e.g. `sqlite3.Row`). Inputs are
       never mutated; every returned item is a new plain dict.
+    - Each client's live and simulated activity is sessionized independently.
     - Within a client, events are ordered by `(event_ts, input position)`, so
       events sharing a timestamp keep their input order.
     - Output is sorted by `(event_ts, client_id)`; ties keep input order.
@@ -72,17 +73,18 @@ def derive_sessions(events, timeout_ms=SESSION_TIMEOUT_MS):
     collected = []
     for cid, entries in by_client.items():
         entries.sort(key=lambda entry: (entry[0], entry[1]))
-        prev = None
-        current_id = None
+        previous_by_source = {}
+        session_by_source = {}
         starts_in_second = {}
         for _, index, e in entries:
-            if should_start_new_session(prev, e, timeout_ms):
+            source_type = e.get("source_type") or "live"
+            if should_start_new_session(previous_by_source.get(source_type), e, timeout_ms):
                 sec = e["event_ts"] // 1000
                 count = starts_in_second.get(sec, 0) + 1
                 starts_in_second[sec] = count
-                current_id = f"{cid}:{sec}" if count == 1 else f"{cid}:{sec}#{count}"
-            e["derived_session_id"] = current_id
+                session_by_source[source_type] = f"{cid}:{sec}" if count == 1 else f"{cid}:{sec}#{count}"
+            e["derived_session_id"] = session_by_source[source_type]
             collected.append((e["event_ts"], cid, index, e))
-            prev = e
+            previous_by_source[source_type] = e
     collected.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
     return [entry[3] for entry in collected]

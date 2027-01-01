@@ -2,8 +2,8 @@
 // Real-browser end-to-end check: drives Chrome/Edge headless over CDP through the
 // demo site funnel, then verifies collector API numbers and dashboard rendering.
 // Usage: node scripts/e2e_browser.mjs [--api-port 8797] [--demo-port 8798]
-import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -109,7 +109,7 @@ async function launchBrowser() {
 async function main() {
   const tmpDbDir = mkdtempSync(path.join(tmpdir(), "tracelens-e2e-db-"));
   const dbPath = path.join(tmpDbDir, "e2e.db");
-  const server = spawn("python", ["scripts/run.py", "serve", "--db", dbPath,
+  const server = spawn("python", ["scripts/run.py", "serve", "--db", dbPath, "--site", "WL-DEMO",
     "--port", String(API_PORT), "--demo-port", String(DEMO_PORT)],
     { cwd: ROOT, stdio: "ignore" });
   let browser = null;
@@ -161,6 +161,7 @@ async function main() {
     const api = async (p) => (await fetch(API + p)).json();
     const status = await api("/api/status");
     check("collector received live events", status.live >= 8, `live=${status.live}`);
+    check("the demo tracker binds the database to its site", status.site === "WL-DEMO", `site=${status.site}`);
     const events = await api("/api/events?limit=100");
     const names = [...new Set(events.events.map((e) => e.event_name))];
     for (const need of ["session_start", "page_view", "click", "signup", "purchase"]) {
@@ -184,6 +185,9 @@ async function main() {
     check("dashboard renders title", dashText.includes("TraceLens") && dashText.includes("概览"));
     check("growth overview renders actual metrics", await waitUntil(
       `Number(document.querySelector('#ov-kpis .kpi-val')?.textContent) > 0 && document.querySelectorAll('#ov-funnel .funnel-step').length === 3`));
+    check("overview explains a zero comparison baseline", await evaluate(
+      `document.querySelector('#ov-kpis .kpi').textContent.includes('上期无基数') &&
+      !document.querySelector('#ov-kpis').textContent.includes('+100%')`));
     check("dashboard loads the custom mark", await waitUntil(`document.querySelector('.brand-mark').naturalWidth > 0`));
     const chartSelection = await evaluate(`(() => {
       const plot = document.querySelector('#ov-chart [role="slider"]');
@@ -193,6 +197,21 @@ async function main() {
     })()`);
     check("trend date can be read with the keyboard", chartSelection.index === "1" &&
       chartSelection.readout === (await api("/api/growth/overview")).range.from);
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }, sessionId);
+    const mobileChart = `(() => {
+      const chart = document.querySelector('#ov-chart');
+      const dates = [...chart.querySelectorAll('text[text-anchor="middle"]')];
+      return { width: innerWidth, dates: dates.length, labelHeight: dates[0]?.getBoundingClientRect().height,
+        overflow: document.documentElement.scrollWidth > innerWidth, date: chart.querySelector('time')?.dateTime };
+    })()`;
+    const mobileReady = await waitUntil(`(() => {
+      const layout = ${mobileChart};
+      return layout.width === 390 && layout.dates >= 2 && layout.dates <= 4 && layout.labelHeight >= 11 && !layout.overflow;
+    })()`, 2500);
+    const mobileLayout = await evaluate(mobileChart);
+    check("mobile trend labels remain readable and preserve the selected date", mobileReady &&
+      mobileLayout.date === chartSelection.readout, JSON.stringify(mobileLayout));
+    await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
     await evaluate(`document.querySelector('[data-tab="acquisition"]').click()`);
     const growthReport = await api("/api/growth");
     const growthReady = await waitUntil(
@@ -221,6 +240,44 @@ async function main() {
     await sleep(600);
     const aText = await evaluate(`document.querySelector('#tab-attribution').innerText`);
     check("dashboard attribution tab renders", aText.includes("归因对比解释器") && aText.includes("模型并排对比"));
+    await evaluate(`document.querySelector('#attr-direct').click(); document.querySelector('#attr-run').click()`);
+    check("clearing Include Direct updates summary and channel credit", await waitUntil(`
+      document.querySelector('#attr-summary').innerText.includes('不包含 Direct') &&
+      ![...document.querySelectorAll('#attr-table tbody td:first-child')].some(cell => cell.textContent === 'Direct')`, 3500));
+    await evaluate(`document.querySelector('#attr-direct').click(); document.querySelector('#attr-run').click()`);
+    check("re-enabling Include Direct restores the channel", await waitUntil(`
+      !document.querySelector('#attr-summary').innerText.includes('不包含 Direct') &&
+      [...document.querySelectorAll('#attr-table tbody td:first-child')].some(cell => cell.textContent === 'Direct')`));
+
+    let olderAttributionRequest;
+    const holdOlderAttribution = ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.method !== "Fetch.requestPaused" || message.sessionId !== sessionId) return;
+      const { request, requestId } = message.params;
+      if (new URL(request.url).searchParams.get("include_direct") === "0") olderAttributionRequest = requestId;
+      else void cdp.send("Fetch.continueRequest", { requestId }, sessionId);
+    };
+    const attributionArrived = (includeDirect) => waitUntil(`performance.getEntriesByType('resource').some(e =>
+      e.name.includes('/api/attribution?') && new URL(e.name).searchParams.get('include_direct') === '${includeDirect}')`);
+    cdp.ws.addEventListener("message", holdOlderAttribution);
+    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: `${API}/api/attribution?*` }] }, sessionId);
+    try {
+      await evaluate(`performance.clearResourceTimings(); document.querySelector('#attr-direct').click(); document.querySelector('#attr-run').click()`);
+      for (let i = 0; i < 40 && !olderAttributionRequest; i++) await sleep(50);
+      if (!olderAttributionRequest) throw new Error("Older attribution request did not pause");
+      await evaluate(`document.querySelector('#attr-direct').click(); document.querySelector('#attr-run').click()`);
+      if (!await attributionArrived("1")) throw new Error("Latest attribution request did not complete");
+      await cdp.send("Fetch.continueRequest", { requestId: olderAttributionRequest }, sessionId);
+      if (!await attributionArrived("0")) throw new Error("Older attribution request did not complete");
+      check("last attribution response cannot overwrite a newer Direct selection", await evaluate(`
+        new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(
+          document.querySelector('#attr-direct').checked && !document.querySelector('#attr-summary').textContent.includes('不包含 Direct') &&
+          [...document.querySelectorAll('#attr-table tbody td:first-child')].some(cell => cell.textContent === 'Direct')
+        ))))`));
+    } finally {
+      await cdp.send("Fetch.disable", {}, sessionId);
+      cdp.ws.removeEventListener("message", holdOlderAttribution);
+    }
 
     // --- Example templates: fill + save + behavior title follows ---
     await evaluate(`document.querySelector('[data-tab="data"]').click()`);
@@ -236,6 +293,115 @@ async function main() {
     await sleep(900);
     const behTitle = await evaluate(`document.querySelector('#beh-funnel-title').innerText`);
     check("behavior funnel title follows template", behTitle.includes("新客首访 → 注册转化"), behTitle);
+
+    await fetch(API + "/api/simulate", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ weeks: 1, seed: 42 }) });
+    const scopedSites = await Promise.all(["live", "simulated", "all"].map(source => api("/api/growth?source_type=" + source)));
+    await go(API + "/", "/");
+    await waitUntil(`document.querySelector('#ov-kpis .kpi-val')?.offsetWidth > 0`);
+    await evaluate(`document.querySelector('[data-tab="acquisition"]').click()`);
+    const scopeReady = await waitUntil(`document.querySelector('#data-scope')?.value === 'live' &&
+      !document.querySelector('#data-scope').disabled`, 3000);
+    check("mixed database defaults to collected traffic in the dashboard", scopeReady && await waitUntil(`
+      Number(document.querySelector('#acq-kpis .kpi-val')?.textContent.replaceAll(',', '')) === ${scopedSites[0].kpis.sessions}`));
+    if (scopeReady) {
+      const selectSource = (scope) => evaluate(`(() => {
+        const picker = document.querySelector('#data-scope');
+        picker.value = ${JSON.stringify(scope)};
+        picker.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      for (const [scope, index] of [["simulated", 1], ["all", 2]]) {
+        await selectSource(scope);
+        check(`${scope} traffic updates the visible count`, await waitUntil(`
+          Number(document.querySelector('#acq-kpis .kpi-val')?.textContent.replaceAll(',', '')) === ${scopedSites[index].kpis.sessions}`));
+      }
+      const snapshotFile = path.join(tmpDbDir, "seo.json");
+      for (const [scope, indexed] of [["live", 4], ["simulated", 9]]) {
+        writeFileSync(snapshotFile, JSON.stringify({ as_of: "2026-12-01", google: { indexed, checked: 10 } }));
+        const imported = spawnSync("python", ["scripts/run.py", "import-seo", snapshotFile, "--db", dbPath, "--source-type", scope],
+          { cwd: ROOT, encoding: "utf-8", timeout: 10000 });
+        if (imported.status !== 0) throw new Error(imported.stderr || "SEO fixture import failed");
+      }
+      await evaluate(`document.querySelector('[data-tab="seo"]').click()`);
+      for (const [scope, label, indexed] of [["simulated", "模拟数据", 9], ["live", "实际数据", 4]]) {
+        await selectSource(scope);
+        check(`SEO shows ${scope} snapshot and labels its provenance`, await waitUntil(`
+          document.querySelector('#seo-google progress')?.value === ${indexed} &&
+          document.querySelector('#seo-kpis .kpi').innerText.includes(${JSON.stringify(label)})`));
+      }
+    }
+
+    // --- All reports use the selected window, even if their latest source records differ. ---
+    await fetch(API + "/api/reset", { method: "POST" });
+    const taggedSignup = await fetch(API + "/g/collect", {
+      method: "POST", headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0" },
+      body: JSON.stringify({ tid: "WL-DEMO", cid: "range-visitor", en: "signup", _ts: Date.parse("2025-12-01T09:00:00Z") }),
+    });
+    if (!taggedSignup.ok) throw new Error("Date-range signup fixture failed");
+    const importCrawler = (day, source) => {
+      const file = path.join(tmpDbDir, "range-crawler.ndjson");
+      writeFileSync(file, JSON.stringify({ id: day, timestamp: `${day}T12:00:00Z`, path: "/guide", user_agent: "Googlebot/2.1" }));
+      const result = spawnSync("python", ["scripts/run.py", "import-crawlers", file, "--db", dbPath, "--source-type", source],
+        { cwd: ROOT, encoding: "utf-8", timeout: 10000 });
+      if (result.status !== 0) throw new Error(result.stderr || "Date-range crawler fixture failed");
+    };
+    importCrawler("2025-12-10", "live");
+    importCrawler("2025-12-12", "simulated");
+    await go(API + "/", "/");
+    const openReport = (tab) => evaluate(`document.querySelector('[data-tab="${tab}"]').click()`);
+    const rangeVisible = (id) => waitUntil(`(() => {
+      const heading = document.querySelector('${id}');
+      return heading?.offsetWidth > 0 && heading.textContent.includes('2025-12-06') && heading.textContent.includes('2025-12-12');
+    })()`, 2000);
+    await waitUntil(`!document.querySelector('#data-scope').disabled`);
+    await openReport("realtime");
+    await evaluate(`(() => {
+      const picker = document.querySelector('#data-scope');
+      picker.value = 'all';
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await openReport("quality");
+    await evaluate(`document.querySelector('[data-days="7"]').click()`);
+    check("quality applies seven days after a source change in realtime", await rangeVisible("#q-range") &&
+      await evaluate(`document.querySelector('#q-cards .kpi-val').textContent === '0.0%'`));
+
+    importCrawler("2025-12-20", "live");
+    for (const [tab, heading] of [["overview", "#ov-range"], ["acquisition", "#acq-range"],
+                                 ["behavior", "#beh-range"], ["attribution", "#attr-summary"]]) {
+      await openReport(tab);
+      check(`${tab} keeps the same seven-day window after new crawler data`, await rangeVisible(heading));
+    }
+
+    // A browser can remain online while the collector drops a request.
+    let failedSignupId;
+    const interruptCollector = ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.method !== "Fetch.requestPaused" || message.sessionId !== sessionId) return;
+      const { requestId, request } = message.params;
+      const fields = new URLSearchParams(request.postData || new URL(request.url).search);
+      if (fields.get("en") === "signup" && fields.get("ep.plan") === "retry-regression") {
+        failedSignupId ||= fields.get("eid");
+      }
+      void cdp.send("Fetch.failRequest", { requestId, errorReason: "ConnectionReset" }, sessionId);
+    };
+    cdp.ws.addEventListener("message", interruptCollector);
+    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: `${API}/g/collect*` }] }, sessionId);
+    let pendingSignup;
+    const savedLocally = () => `Object.keys(localStorage).some(key => key.endsWith(':' + ${JSON.stringify(failedSignupId)}))`;
+    try {
+      await go(DEMO + "/signup-success?plan=retry-regression", "/signup-success");
+      for (let i = 0; i < 40 && !failedSignupId; i++) await sleep(50);
+      if (!failedSignupId || !await evaluate("navigator.onLine")) throw new Error("Collector interruption fixture failed");
+      pendingSignup = await evaluate(savedLocally());
+    } finally {
+      await cdp.send("Fetch.disable", {}, sessionId);
+      cdp.ws.removeEventListener("message", interruptCollector);
+    }
+    await go(DEMO + "/features", "/features");
+    check("signup survives a connection reset and retries with its original event ID", pendingSignup && await waitUntil(`
+      fetch(${JSON.stringify(API + "/api/events?limit=100")}).then(r => r.json()).then(d =>
+        d.events.filter(e => e.event_id === ${JSON.stringify(failedSignupId)} && e.event_name === 'signup').length === 1 &&
+        !(${savedLocally()}))`, 4500));
     try { await Promise.race([cdp.send("Browser.close"), sleep(500)]); } catch (e) {}
     cdp.close();
   } finally {

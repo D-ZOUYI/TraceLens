@@ -7,6 +7,18 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = REPO_ROOT / "data" / "analytics.db"
+EVENT_SOURCES = ("live", "simulated")
+IMPORT_SOURCES = (*EVENT_SOURCES, "unclassified")
+SITE_META_KEY = "collector_site"
+
+SEO_SNAPSHOT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS seo_snapshots (
+    as_of TEXT NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'unclassified',
+    payload TEXT NOT NULL,
+    PRIMARY KEY (as_of, source_type)
+)
+"""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -31,13 +43,16 @@ CREATE TABLE IF NOT EXISTS events (
     engagement_time_msec INTEGER NOT NULL DEFAULT 0,
     params TEXT,
     event_id TEXT,
-    user_agent TEXT
+    user_agent TEXT,
+    client_event_ts INTEGER
 );
 CREATE TABLE IF NOT EXISTS sessions (
     client_id TEXT NOT NULL,
     session_id TEXT NOT NULL,
     start_ts INTEGER NOT NULL,
     end_ts INTEGER NOT NULL,
+    start_event_id INTEGER NOT NULL DEFAULT 0,
+    source_type TEXT NOT NULL DEFAULT 'live',
     source TEXT,
     medium TEXT,
     campaign TEXT,
@@ -75,13 +90,10 @@ CREATE TABLE IF NOT EXISTS crawler_requests (
     agent TEXT NOT NULL,
     kind TEXT NOT NULL,
     path TEXT NOT NULL,
+    source_type TEXT NOT NULL DEFAULT 'unclassified',
     PRIMARY KEY (request_id, request_ts, agent, path)
 );
-CREATE TABLE IF NOT EXISTS seo_snapshots (
-    as_of TEXT PRIMARY KEY,
-    payload TEXT NOT NULL
-);
-"""
+""" + SEO_SNAPSHOT_SCHEMA + ";"
 
 INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(event_ts);
@@ -94,14 +106,15 @@ CREATE INDEX IF NOT EXISTS idx_events_name_ts ON events(event_name, event_ts, pa
 CREATE INDEX IF NOT EXISTS idx_events_ts_name ON events(event_ts, event_name, client_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_start ON sessions(start_ts);
 CREATE INDEX IF NOT EXISTS idx_sessions_client ON sessions(client_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_event_boundary ON sessions(client_id, source_type, start_ts, start_event_id);
 CREATE INDEX IF NOT EXISTS idx_crawler_requests_ts ON crawler_requests(request_ts);
 """
 
 INSERT_SQL = """INSERT OR IGNORE INTO events (
     received_at, source_type, event_name, client_id, session_id, event_ts,
     page_path, page_title, referrer, source, medium, campaign, landing_page,
-    device, browser, os, region, engagement_time_msec, params, event_id, user_agent
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+    device, browser, os, region, engagement_time_msec, params, event_id, user_agent, client_event_ts
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
 
 
 def now_iso():
@@ -126,12 +139,37 @@ def connect(db_path=None):
     return conn
 
 
+ADDED_COLUMNS = {
+    "events": {"event_id": "TEXT", "user_agent": "TEXT", "client_event_ts": "INTEGER"},
+    "sessions": {"start_event_id": "INTEGER NOT NULL DEFAULT 0", "source_type": "TEXT NOT NULL DEFAULT 'live'"},
+    "crawler_requests": {"source_type": "TEXT NOT NULL DEFAULT 'unclassified'"},
+}
+
+
+def _missing_columns(conn):
+    for table, expected in ADDED_COLUMNS.items():
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, definition in expected.items():
+            if name not in columns:
+                yield table, name, definition
+
+
+def _legacy_seo_schema(conn):
+    return not any(row[1] == "source_type" for row in conn.execute("PRAGMA table_info(seo_snapshots)"))
+
+
 def _migrate(conn):
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
-    if "event_id" not in cols:
-        conn.execute("ALTER TABLE events ADD COLUMN event_id TEXT")
-    if "user_agent" not in cols:
-        conn.execute("ALTER TABLE events ADD COLUMN user_agent TEXT")
+    if not list(_missing_columns(conn)) and not _legacy_seo_schema(conn):
+        return
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for table, name, definition in _missing_columns(conn):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+        if _legacy_seo_schema(conn):
+            conn.execute("ALTER TABLE seo_snapshots RENAME TO seo_snapshots_legacy")
+            conn.execute(SEO_SNAPSHOT_SCHEMA)
+            conn.execute("INSERT INTO seo_snapshots (as_of, payload) SELECT as_of, payload FROM seo_snapshots_legacy")
+            conn.execute("DROP TABLE seo_snapshots_legacy")
 
 
 def init_db(conn):
@@ -164,6 +202,7 @@ def _row(event):
         json.dumps(event.get("params") or {}, ensure_ascii=False),
         event.get("event_id") or None,
         event.get("user_agent") or None,
+        event.get("client_event_ts"),
     )
 
 

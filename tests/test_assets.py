@@ -11,7 +11,7 @@ class AssetsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.api, cls.demo = create_servers(os.path.join(cls.tmp.name, "assets.db"), port=0, demo_port=0)
+        cls.api, cls.demo = create_servers(os.path.join(cls.tmp.name, "assets.db"), port=0, demo_port=0, site="WL-DEMO")
         cls.api_port = cls.api.server_address[1]
         cls.demo_port = cls.demo.server_address[1]
         threading.Thread(target=cls.api.serve_forever, daemon=True).start()

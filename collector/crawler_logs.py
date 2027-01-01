@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
+from .store import IMPORT_SOURCES, get_meta, set_meta
 
 AGENT_TYPES = {
     "ChatGPT-User": "answer", "Claude-User": "answer", "Perplexity-User": "answer",
@@ -66,9 +67,11 @@ def _record(record):
     return identifier.strip(), ts, agent, AGENT_TYPES[agent], path
 
 
-def import_lines(conn, lines):
+def import_lines(conn, lines, *, source_type="live", reclassify=False):
     """Atomically import a stream of NDJSON. Request IDs make retries idempotent."""
-    counts = {"inserted": 0, "duplicates": 0, "ignored": 0}
+    if source_type not in IMPORT_SOURCES:
+        raise ValueError("invalid crawler log source_type")
+    counts = {"inserted": 0, "duplicates": 0, "ignored": 0, "reclassified": 0, "conflicts": {}}
     with conn:
         for line_no, line in enumerate(lines, 1):
             if not line.strip():
@@ -80,25 +83,55 @@ def import_lines(conn, lines):
             if record is None:
                 counts["ignored"] += 1
                 continue
-            added = conn.execute("INSERT OR IGNORE INTO crawler_requests VALUES (?, ?, ?, ?, ?)", record)
-            counts["inserted" if added.rowcount else "duplicates"] += 1
-        if sum(counts.values()):
-            from .store import set_meta
-            set_meta(conn, "crawler_imported_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
+            added = conn.execute("""
+                INSERT OR IGNORE INTO crawler_requests (request_id, request_ts, agent, kind, path, source_type)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (*record, source_type))
+            if added.rowcount:
+                counts["inserted"] += 1
+                continue
+            request_id, stamp, agent, _, path = record
+            identity = (request_id, stamp, agent, path)
+            previous_source = conn.execute("""
+                SELECT source_type FROM crawler_requests
+                WHERE request_id = ? AND request_ts = ? AND agent = ? AND path = ?
+            """, identity).fetchone()[0]
+            if previous_source == source_type:
+                counts["duplicates"] += 1
+            elif previous_source == "unclassified" or reclassify:
+                conn.execute("""
+                    UPDATE crawler_requests SET source_type = ?
+                    WHERE request_id = ? AND request_ts = ? AND agent = ? AND path = ?
+                """, (source_type, *identity))
+                counts["reclassified"] += 1
+            else:
+                conflicts = counts["conflicts"]
+                conflicts[previous_source] = conflicts.get(previous_source, 0) + 1
+        accepted = counts["inserted"] + counts["duplicates"] + counts["reclassified"]
+        if accepted or (counts["ignored"] and not counts["conflicts"]):
+            imported_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            set_meta(conn, "crawler_imported_at", imported_at)
+            set_meta(conn, f"crawler_imported_at:{source_type}", imported_at)
     return counts
 
 
-def report(conn, start_ms, end_ms):
-    from .store import get_meta
+def report(conn, start_ms, end_ms, *, source_type="all"):
+    params = (start_ms, end_ms, source_type)
     agents = [dict(r) for r in conn.execute("""
         SELECT agent, kind, COUNT(*) AS requests FROM crawler_requests
-        WHERE request_ts >= ? AND request_ts < ? GROUP BY agent, kind ORDER BY requests DESC, agent
-    """, (start_ms, end_ms))]
+        WHERE request_ts >= ? AND request_ts < ? AND ? IN ('all', source_type)
+        GROUP BY agent, kind ORDER BY requests DESC, agent
+    """, params)]
     pages = [dict(r) for r in conn.execute("""
         SELECT path, GROUP_CONCAT(DISTINCT agent) AS agents, COUNT(*) AS requests
-        FROM crawler_requests WHERE kind = 'answer' AND request_ts >= ? AND request_ts < ?
+        FROM crawler_requests WHERE kind = 'answer' AND request_ts >= ? AND request_ts < ? AND ? IN ('all', source_type)
         GROUP BY path ORDER BY requests DESC, path LIMIT 20
-    """, (start_ms, end_ms))]
+    """, params)]
     for page in pages:
         page["agents"] = "、".join(sorted(page["agents"].split(",")))
-    return {"imported_at": get_meta(conn, "crawler_imported_at"), "agents": agents, "answer_pages": pages}
+    sources = dict(conn.execute("""
+        SELECT source_type, COUNT(*) FROM crawler_requests
+        WHERE request_ts >= ? AND request_ts < ? AND ? IN ('all', source_type) GROUP BY source_type
+    """, params).fetchall())
+    import_key = "crawler_imported_at" if source_type == "all" else f"crawler_imported_at:{source_type}"
+    return {"imported_at": get_meta(conn, import_key), "agents": agents, "answer_pages": pages, "sources": sources}

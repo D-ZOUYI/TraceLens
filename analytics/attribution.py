@@ -59,30 +59,31 @@ def _validate_half_life(half_life_days):
 def _build_sessions(events):
     """Group events into sessions keyed by `(client_id, session_id)`.
 
-    Each session records its earliest event timestamp and that event's channel.
-    Also returns sessions grouped per client and sorted by `(start_ts, channel)`
-    so tie handling does not depend on input order.
+    Each session records its first event and that event's channel. A database
+    event order breaks timestamp ties when supplied by the collector.
     """
     sessions = {}
     for e in events:
         cid = e["client_id"]
+        source_type = e.get("source_type", "live")
         sid = e.get("session_id") or str(e["event_ts"] // 1000)
-        key = (cid, sid)
+        key = ((cid, source_type), sid)
         s = sessions.get(key)
+        start = (e["event_ts"], e.get("event_order", 0))
         if s is None:
             sessions[key] = {
-                "client_id": cid,
-                "start_ts": e["event_ts"],
+                "visitor": (cid, source_type),
+                "start": start,
                 "channel": channel_of(e.get("source")),
             }
-        elif e["event_ts"] < s["start_ts"]:
-            s["start_ts"] = e["event_ts"]
+        elif start < s["start"]:
+            s["start"] = start
             s["channel"] = channel_of(e.get("source"))
     per_client = defaultdict(list)
     for s in sessions.values():
-        per_client[s["client_id"]].append(s)
+        per_client[s["visitor"]].append(s)
     for cid in per_client:
-        per_client[cid].sort(key=lambda x: (x["start_ts"], x["channel"]))
+        per_client[cid].sort(key=lambda x: (*x["start"], x["channel"]))
     return sessions, per_client
 
 
@@ -99,16 +100,17 @@ def build_conversion_paths(events, conversion_event="signup", include_direct=Tru
     _, per_client = _build_sessions(events)
     conversions = sorted(
         [e for e in events if e["event_name"] == conversion_event],
-        key=lambda e: (e["event_ts"], e["client_id"]),
+        key=lambda e: (e["event_ts"], e.get("event_order", 0), e["client_id"]),
     )
     paths = []
     for c in conversions:
         cid = c["client_id"]
         conv_ts = c["event_ts"]
+        conversion_order = (conv_ts, c.get("event_order", 0))
         touches = [
-            {"ts": s["start_ts"], "channel": s["channel"]}
-            for s in per_client.get(cid, [])
-            if s["start_ts"] <= conv_ts and conv_ts - s["start_ts"] <= WINDOW_MS
+            {"ts": s["start"][0], "channel": s["channel"]}
+            for s in per_client.get((cid, c.get("source_type", "live")), [])
+            if s["start"] <= conversion_order and conv_ts - s["start"][0] <= WINDOW_MS
         ]
         if not touches:
             touches = [{"ts": conv_ts, "channel": DIRECT}]
@@ -150,12 +152,14 @@ def model_weights(path, model, half_life_days=7):
             weights[t["channel"]] = weights.get(t["channel"], 0.0) + 1.0 / n
         return weights
     if model == "time_decay":
-        # Clamp to 0.01 day before dividing to avoid overflow/underflow.
+        # Offset by the newest eligible touch so at least one weight is 1 before normalization.
         half_life_ms = max(hl_days, 0.01) * DAY_MS
+        ages = [max(0, path["conversion_ts"] - touch["ts"]) for touch in elig]
+        youngest = min(ages, default=0)
         weights = {}
-        for t in elig:
-            age = max(0, path["conversion_ts"] - t["ts"])
-            weights[t["channel"]] = weights.get(t["channel"], 0.0) + 0.5 ** (age / half_life_ms)
+        for touch, age in zip(elig, ages):
+            channel = touch["channel"]
+            weights[channel] = weights.get(channel, 0.0) + 0.5 ** ((age - youngest) / half_life_ms)
         return _normalize(weights)
     raise ValueError(f"unknown model: {model}")
 

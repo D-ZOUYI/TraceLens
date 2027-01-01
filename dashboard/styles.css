@@ -50,7 +50,7 @@ button, summary { cursor: pointer; }
 
 main { min-width: 0; width: 100%; max-width: 1600px; margin: 0 auto; padding: 18px clamp(16px, 3vw, 44px) 32px; }
 .workspace-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-height: 55px; border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 23px; }
-.range-label { color: var(--muted); font-size: 13px; font-weight: 650; }
+.scope-control { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; font-weight: 650; }
 .range, .segmented { display: flex; align-items: center; gap: 6px; }
 .segmented { gap: 2px; padding: 3px; background: #eaf0ec; border: 1px solid #e0e9e3; border-radius: 9px; }
 .segmented button, .range-custom summary { border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted); padding: 6px 10px; font-size: 12px; white-space: nowrap; }
@@ -77,7 +77,6 @@ h3 { margin: 0 0 12px; font-size: 16px; line-height: 1.4; }
 .panel-heading { display: flex; justify-content: space-between; align-items: start; gap: 8px; margin-bottom: 16px; }
 .muted { color: var(--muted); font-weight: 400; font-size: 13px; }
 .panel-note { margin: -5px 0 13px; }
-.data-badge { display: inline-block; color: #705119; background: #fbf2da; padding: 4px 9px; border-radius: 20px; font-size: 12px; font-weight: 650; }
 .error-banner { color: var(--red); background: #fdebf0; border: 1px solid #f3c6d2; border-radius: 8px; padding: 10px 12px; font-size: 14px; }
 
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(134px, 100%), 1fr)); gap: 12px; margin-bottom: 17px; }
@@ -186,7 +185,6 @@ table.cohort td:first-child, table.cohort td:nth-child(2) { text-align: left; }
   .workspace-bar { margin-bottom: 16px; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .headline-kpis .kpi { min-height: 78px; padding: 10px 13px; }
-  .axis { font-size: 15px; }
   .channel-distribution { grid-template-columns: 92px minmax(0, 1fr); gap: 8px; }
   .channel-legend { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .channel-legend button { gap: 3px; padding-inline: 3px; font-size: 11px; }

@@ -121,6 +121,7 @@ class StoreUpgradeTest(unittest.TestCase):
         cols = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
         self.assertIn("event_id", cols)
         self.assertIn("user_agent", cols)
+        self.assertIsNone(conn.execute("SELECT client_event_ts FROM events").fetchone()[0])
         sess_cols = {r[1] for r in conn.execute("PRAGMA table_info(sessions)")}
         self.assertIn("sid_mismatch", sess_cols)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 1)

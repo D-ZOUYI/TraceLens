@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 
 from . import metrics, session_store
+from collector.collect import MAX_CLOCK_SKEW_MS
 
 
 def _parse_iso(ts):
@@ -21,11 +22,14 @@ def _percentile(values, p):
     return ordered[k]
 
 
-def quality_report(conn, from_date=None, to_date=None, tz_name="UTC"):
+def quality_report(conn, from_date=None, to_date=None, tz_name="UTC", *, days=14, source_type="all"):
     from collector import store
-    from_date, to_date, start, end = metrics.resolve_range(conn, from_date, to_date, tz_name=tz_name)
+    session_store.ensure_rollups(conn, tz_name)
+    from_date, to_date, start, end = metrics.resolve_range(conn, from_date, to_date, default_days=days,
+                                                          tz_name=tz_name, source_type=source_type, include_crawlers=True)
     live = conn.execute(
-        "SELECT event_ts, received_at, session_id, source, page_path, device, region, user_agent "
+        "SELECT COALESCE(client_event_ts, event_ts) AS client_ts, received_at, "
+        "session_id, source, page_path, device, region, user_agent "
         "FROM events WHERE source_type = 'live' AND event_ts BETWEEN ? AND ?", (start, end)
     ).fetchall()
     total = len(live)
@@ -39,8 +43,8 @@ def quality_report(conn, from_date=None, to_date=None, tz_name="UTC"):
     for r in live:
         received = _parse_iso(r["received_at"])
         if received is not None:
-            skews.append(received - r["event_ts"])
-    skewed = [s for s in skews if abs(s) > 5 * 60 * 1000]
+            skews.append(received - r["client_ts"])
+    skewed = [s for s in skews if abs(s) > MAX_CLOCK_SKEW_MS]
     sess_total = conn.execute(
         "SELECT COUNT(*) FROM sessions WHERE start_ts BETWEEN ? AND ?", (start, end)).fetchone()[0]
     sess_mismatch = conn.execute(

@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-from collector import store
+from collector import __version__, store
 
 
 SECTIONS = {
@@ -52,9 +52,11 @@ def _records(items, fields, counts):
     return result
 
 
-def import_snapshot(conn, payload):
+def import_snapshot(conn, payload, *, source_type="live"):
     if not isinstance(payload, dict):
         raise ValueError("SEO 数据必须是 JSON 对象")
+    if source_type not in store.IMPORT_SOURCES:
+        raise ValueError("invalid SEO snapshot source_type")
     as_of = _date(payload.get("as_of")).isoformat()
     snapshot = {}
     for section, fields in SECTIONS.items():
@@ -84,14 +86,15 @@ def import_snapshot(conn, payload):
     with conn:
         # The write statement also serializes merges of disjoint same-day sections.
         conn.execute("""
-            INSERT INTO seo_snapshots VALUES (?, ?)
-            ON CONFLICT(as_of) DO UPDATE SET payload = json_patch(seo_snapshots.payload, excluded.payload)
-        """, (as_of, json.dumps(snapshot, ensure_ascii=True)))
-        saved = json.loads(conn.execute("SELECT payload FROM seo_snapshots WHERE as_of = ?", (as_of,)).fetchone()[0])
+            INSERT INTO seo_snapshots (as_of, source_type, payload) VALUES (?, ?, ?)
+            ON CONFLICT(as_of, source_type) DO UPDATE SET payload = json_patch(seo_snapshots.payload, excluded.payload)
+        """, (as_of, source_type, json.dumps(snapshot, ensure_ascii=True)))
+        saved = json.loads(conn.execute("SELECT payload FROM seo_snapshots WHERE as_of = ? AND source_type = ?",
+                                        (as_of, source_type)).fetchone()[0])
         google = saved.get("google", {})
         if google.get("indexed", 0) > google.get("checked", float("inf")):
             raise ValueError("Google 已收录数不能超过已检查数")
-    return {"as_of": as_of, "sections": list(snapshot)}
+    return {"as_of": as_of, "source_type": source_type, "sections": list(snapshot)}
 
 
 def _catalog(source, payload):
@@ -115,44 +118,51 @@ def refresh_models(conn, today=None):
     results = {}
     for source, url in CATALOG_URLS.items():
         try:
-            request = Request(url, headers={"User-Agent": "TraceLens/0.2", "Accept": "application/json"})
+            request = Request(url, headers={"User-Agent": f"TraceLens/{__version__}", "Accept": "application/json"})
             with urlopen(request, timeout=15) as response:
-                models = _catalog(source, json.load(response))
+                models = list(_dated_models(_catalog(source, json.load(response))))
             if not models:
-                raise ValueError("模型目录为空")
-            recent = _recent_models(models, today)
+                raise ValueError("模型目录未提供完整日期")
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError, URLError) as exc:
             results[source] = {"error": str(exc)}
             continue
         with conn:
-            store.set_meta(conn, f"seo_catalog:{source}", json.dumps({"as_of": today.isoformat(), "models": recent}))
-        results[source] = {"models": len(recent)}
+            store.set_meta(conn, f"seo_catalog:{source}", json.dumps({
+                "as_of": today.isoformat(), "models": [model for model, _ in models],
+            }))
+        results[source] = {"models": len(_recent_models(models, today))}
     return results
 
 
-def _recent_models(rows, today):
-    start = today - timedelta(days=59)
-    models = []
+def _dated_models(rows):
     for model in rows:
         released = model["released"]
-        # Catalogs also publish month-level dates. A full date is required for a 60-day window.
+        # Month-level dates cannot determine which side of the 60-day cutoff a model is on.
         if not isinstance(released, str) or len(released) != 10:
             continue
-        date_value = _date(released)
-        if start <= date_value <= today and model.get("name") and model.get("id"):
-            models.append(model)
-    return models
+        if isinstance(model.get("id"), str) and model["id"] and model.get("name"):
+            yield model, _date(released)
 
 
-def report(conn, today=None):
+def _recent_models(dated_models, today):
+    start = today - timedelta(days=59)
+    return [model for model, released in dated_models if start <= released <= today]
+
+
+def report(conn, today=None, *, source_type="all"):
     today = today or datetime.now(timezone.utc).date()
     snapshot = {}
     section_dates = {}
-    for row in conn.execute("SELECT as_of, payload FROM seo_snapshots ORDER BY as_of DESC"):
+    section_sources = {}
+    for row in conn.execute("""
+        SELECT as_of, source_type, payload FROM seo_snapshots WHERE ? IN ('all', source_type)
+        ORDER BY as_of DESC, CASE source_type WHEN 'live' THEN 0 WHEN 'simulated' THEN 1 ELSE 2 END
+    """, (source_type,)):
         snapshot.setdefault("as_of", row["as_of"])
         for key, value in json.loads(row["payload"]).items():
             snapshot.setdefault(key, value)
             section_dates.setdefault(key, row["as_of"])
+            section_sources.setdefault(key, row["source_type"])
         if len(section_dates) == len(SECTIONS) + 2:
             break
 
@@ -167,14 +177,15 @@ def report(conn, today=None):
         if not data.get("as_of"):
             continue
         catalogs[source] = data["as_of"]
-        for model in _recent_models(data.get("models", []), today):
+        for model in data.get("models", []):
             identifier = model["id"].lower()
             previous = models.get(identifier, {})
             models[identifier] = {**model, "sources": list(dict.fromkeys([*previous.get("sources", []), source]))}
     coverage = snapshot.pop("coverage", None)
     by_id = {row["id"].lower(): row for row in coverage or []}
-    for identifier, model in models.items():
-        model["coverage"] = by_id.get(identifier)
-    radar = sorted(models.values(), key=lambda row: (row["released"], row["id"]), reverse=True)
-    return {"snapshot": snapshot or None, "section_dates": section_dates, "models": radar,
+    radar = _recent_models(_dated_models(models.values()), today)
+    for model in radar:
+        model["coverage"] = by_id.get(model["id"].lower())
+    radar.sort(key=lambda row: (row["released"], row["id"]), reverse=True)
+    return {"snapshot": snapshot or None, "section_dates": section_dates, "section_sources": section_sources, "models": radar,
             "catalogs": catalogs, "has_coverage": coverage is not None}

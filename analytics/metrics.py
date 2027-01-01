@@ -1,8 +1,6 @@
 """Dashboard aggregation queries over derived sessions, rollups and raw events."""
-import bisect
 import json
 import time
-from collections import defaultdict
 from datetime import date as _date, datetime, timedelta
 
 from . import config, session_store
@@ -38,13 +36,18 @@ def date_series(from_date, to_date):
     return out
 
 
-def resolve_range(conn, from_date=None, to_date=None, default_days=14, tz_name="UTC"):
-    row = conn.execute("SELECT MAX(event_ts) AS max_ts FROM events").fetchone()
-    if row["max_ts"] is None:
-        max_date = datetime.now(session_store.get_zone(tz_name)).strftime("%Y-%m-%d")
-    else:
-        max_date = ms_to_date(row["max_ts"], tz_name)
-    to_date = to_date or max_date
+def resolve_range(conn, from_date=None, to_date=None, default_days=14, tz_name="UTC", *, source_type="all",
+                  include_crawlers=False):
+    if not to_date:
+        now = int(time.time() * 1000)
+        scope = (now, source_type)
+        latest = _scalar(conn, "SELECT MAX(event_ts) FROM events WHERE event_ts <= ? AND ? IN ('all', source_type)", scope)
+        if include_crawlers:
+            crawler = _scalar(conn, "SELECT MAX(request_ts) FROM crawler_requests "
+                              "WHERE request_ts <= ? AND ? IN ('all', source_type)", scope)
+            if crawler is not None and (latest is None or crawler > latest):
+                latest = crawler
+        to_date = ms_to_date(now if latest is None else latest, tz_name)
     if not from_date:
         from_date = (
             datetime.strptime(to_date, "%Y-%m-%d") - timedelta(days=default_days - 1)
@@ -135,19 +138,21 @@ def overview(conn, from_date=None, to_date=None, tz_name="UTC"):
     }
 
 
-def realtime(conn, window_min=30, now_ms=None):
+def realtime(conn, window_min=30, now_ms=None, *, source_type="all"):
     now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     start = now_ms - window_min * 60000
-    p = (start, now_ms + 60000)
-    active = _scalar(conn, "SELECT COUNT(DISTINCT client_id) FROM events WHERE event_ts BETWEEN ? AND ?", p)
+    p = (start, now_ms + 60000, source_type)
+    active = _scalar(conn, "SELECT COUNT(DISTINCT source_type || ':' || client_id) FROM events "
+                     "WHERE event_ts BETWEEN ? AND ? AND ? IN ('all', source_type)", p)
     events = [dict(r) for r in conn.execute(
         "SELECT event_ts, event_name, client_id, session_id, page_path, source, medium, device, region "
-        "FROM events WHERE event_ts BETWEEN ? AND ? ORDER BY event_ts DESC LIMIT 30", p).fetchall()]
+        "FROM events WHERE event_ts BETWEEN ? AND ? AND ? IN ('all', source_type) ORDER BY event_ts DESC LIMIT 30", p).fetchall()]
     top_pages = [
         {"page_path": r["page_path"], "pv": r["pv"]}
         for r in conn.execute(
             "SELECT COALESCE(page_path, '/') AS page_path, COUNT(*) AS pv FROM events "
-            "WHERE event_name = 'page_view' AND event_ts BETWEEN ? AND ? GROUP BY 1 ORDER BY pv DESC LIMIT 8", p).fetchall()
+            "WHERE event_name = 'page_view' AND event_ts BETWEEN ? AND ? AND ? IN ('all', source_type) "
+            "GROUP BY 1 ORDER BY pv DESC LIMIT 8", p).fetchall()
     ]
     return {
         "window_min": window_min, "now_ms": now_ms, "active_users": active,
@@ -207,48 +212,32 @@ def _step_matches(event, step):
     return True
 
 
-def funnel(conn, steps=None, from_date=None, to_date=None, tz_name="UTC", *, exclude_bots=False):
+def funnel(conn, steps=None, from_date=None, to_date=None, tz_name="UTC", *, exclude_bots=False, source_type="all"):
     steps = steps or config.get_funnel_steps(conn)
     session_store.ensure_rollups(conn, tz_name)
-    from_date, to_date, start, end = resolve_range(conn, from_date, to_date, tz_name=tz_name)
+    from_date, to_date, start, end = resolve_range(conn, from_date, to_date, tz_name=tz_name, source_type=source_type)
     names = sorted({s["event"] for s in steps})
     placeholders = ",".join("?" for _ in names)
-    by_client = defaultdict(list)
-    bots = set()
-    for s in conn.execute(
-        "SELECT client_id, session_id, start_ts, end_ts, bot_suspect FROM sessions ORDER BY client_id, start_ts, rowid"
-    ).fetchall():
-        by_client[s["client_id"]].append((s["start_ts"], s["end_ts"], s["session_id"]))
-        if exclude_bots and s["bot_suspect"]:
-            bots.add(s["session_id"])
-    starts = {cid: [item[0] for item in items] for cid, items in by_client.items()}
     states = {}
     counts = [0] * len(steps)
-    rows = conn.execute(
-        "SELECT client_id, session_id, event_name, page_path, params, event_ts FROM events "
-        f"WHERE event_ts BETWEEN ? AND ? AND event_name IN ({placeholders}) ORDER BY event_ts, id",
-        (start, end, *names),
-    )
+    rows = conn.execute(f"""
+        SELECT e.client_id, e.source_type, e.session_id, e.event_name, e.page_path, e.params, e.event_ts,
+               s.session_id AS derived_session_id, s.bot_suspect
+        FROM events e LEFT JOIN sessions s ON s.rowid = {session_store.EVENT_SESSION_ROWID}
+        WHERE e.event_ts BETWEEN ? AND ? AND ? IN ('all', e.source_type) AND e.event_name IN ({placeholders})
+        ORDER BY e.event_ts, e.id
+    """, (start, end, source_type, *names))
     nsteps = len(steps)
     for r in rows:
-        cid = r["client_id"]
-        ts = r["event_ts"]
-        items = by_client.get(cid)
-        sid = None
-        if items:
-            j = bisect.bisect_right(starts[cid], ts) - 1
-            if j >= 0 and items[j][0] <= ts <= items[j][1]:
-                sid = items[j][2]
-            elif j + 1 < len(items) and items[j + 1][0] <= ts <= items[j + 1][1]:
-                sid = items[j + 1][2]
-        if sid in bots or (exclude_bots and sid is None):
+        sid = r["derived_session_id"]
+        if exclude_bots and (sid is None or r["bot_suspect"]):
             continue
-        if sid is None:
-            sid = r["session_id"] or f"{cid}:{ts // 1000}"
-        st = states.get(sid, 0)
+        sid = sid or r["session_id"] or str(r["event_ts"] // 1000)
+        key = (r["client_id"], r["source_type"], sid)
+        st = states.get(key, 0)
         if st < nsteps and _step_matches(r, steps[st]):
             counts[st] += 1
-            states[sid] = st + 1
+            states[key] = st + 1
     out = []
     for i, step in enumerate(steps):
         prev = counts[i - 1] if i > 0 else counts[0]
@@ -262,28 +251,31 @@ def funnel(conn, steps=None, from_date=None, to_date=None, tz_name="UTC", *, exc
     return {"range": {"from": from_date, "to": to_date}, "steps": out}
 
 
-def behavior(conn, from_date=None, to_date=None, tz_name="UTC"):
+def behavior(conn, from_date=None, to_date=None, tz_name="UTC", *, source_type="all", days=14):
     session_store.ensure_rollups(conn, tz_name)
-    from_date, to_date, start, end = resolve_range(conn, from_date, to_date, tz_name=tz_name)
+    from_date, to_date, start, end = resolve_range(conn, from_date, to_date, default_days=days,
+                                                  tz_name=tz_name, source_type=source_type, include_crawlers=True)
     pages = [
         {"page_path": r["page_path"], "pv": r["pv"], "uv": r["uv"]}
         for r in conn.execute(
-            "SELECT COALESCE(page_path, '/') AS page_path, COUNT(*) AS pv, COUNT(DISTINCT client_id) AS uv "
-            "FROM events WHERE event_name = 'page_view' AND event_ts BETWEEN ? AND ? "
-            "GROUP BY 1 ORDER BY pv DESC LIMIT 20", (start, end)).fetchall()
+            "SELECT COALESCE(page_path, '/') AS page_path, COUNT(*) AS pv, "
+            "COUNT(DISTINCT source_type || ':' || client_id) AS uv FROM events "
+            "WHERE event_name = 'page_view' AND event_ts BETWEEN ? AND ? AND ? IN ('all', source_type) "
+            "GROUP BY 1 ORDER BY pv DESC LIMIT 20", (start, end, source_type)).fetchall()
     ]
     events = [
         {"event_name": r["event_name"], "count": r["count"], "users": r["users"]}
         for r in conn.execute(
-            "SELECT event_name, COUNT(*) AS count, COUNT(DISTINCT client_id) AS users "
-            "FROM events WHERE event_ts BETWEEN ? AND ? GROUP BY 1 ORDER BY count DESC", (start, end)).fetchall()
+            "SELECT event_name, COUNT(*) AS count, COUNT(DISTINCT source_type || ':' || client_id) AS users "
+            "FROM events WHERE event_ts BETWEEN ? AND ? AND ? IN ('all', source_type) "
+            "GROUP BY 1 ORDER BY count DESC", (start, end, source_type)).fetchall()
     ]
     return {
         "range": {"from": from_date, "to": to_date},
         "timezone": tz_name,
         "funnel_title": config.get_funnel_title(conn),
         "pages": pages, "events": events,
-        "funnel": funnel(conn, None, from_date, to_date, tz_name)["steps"],
+        "funnel": funnel(conn, None, from_date, to_date, tz_name, source_type=source_type)["steps"],
     }
 
 
@@ -292,9 +284,11 @@ def _monday(date_str):
     return (d - timedelta(days=d.weekday())).strftime("%Y-%m-%d")
 
 
-def retention(conn, weeks=8, tz_name="UTC"):
+def retention(conn, weeks=8, tz_name="UTC", *, source_type="all"):
     session_store.ensure_rollups(conn, tz_name)
-    rows = conn.execute("SELECT client_id, start_ts FROM sessions").fetchall()
+    rows = conn.execute("SELECT client_id, source_type, start_ts FROM sessions "
+                        "WHERE start_ts <= ? AND ? IN ('all', source_type)",
+                        (int(time.time() * 1000), source_type)).fetchall()
     if not rows:
         return {"weeks": weeks, "cohorts": []}
     first_day = {}
@@ -303,7 +297,7 @@ def retention(conn, weeks=8, tz_name="UTC"):
     zone = session_store.get_zone(tz_name)
     for r in rows:
         d = datetime.fromtimestamp(r["start_ts"] / 1000, zone).date()
-        cid = r["client_id"]
+        cid = (r["source_type"], r["client_id"])
         client_days.setdefault(cid, set()).add(d)
         if cid not in first_day or d < first_day[cid]:
             first_day[cid] = d
@@ -334,7 +328,7 @@ def retention(conn, weeks=8, tz_name="UTC"):
 def raw_events(conn, limit=100):
     rows = conn.execute(
         "SELECT id, received_at, source_type, event_name, client_id, session_id, event_ts, "
-        "page_path, source, medium, device, region, engagement_time_msec, params, event_id "
+        "page_path, source, medium, device, region, engagement_time_msec, params, event_id, client_event_ts "
         "FROM events ORDER BY event_ts DESC, id DESC LIMIT ?", (limit,)).fetchall()
     return [dict(r) for r in rows]
 
