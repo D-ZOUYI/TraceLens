@@ -148,6 +148,36 @@ async function main() {
       if (!ok) throw new Error("Navigation failed: " + url);
     };
 
+    // --- Connection status only changes when the browser sends live events. ---
+    await go(API + "/", "/");
+    await evaluate(`document.querySelector('[data-tab="data"]').click()`);
+    const connectionIs = (last, pageView, signup) => waitUntil(`
+      document.querySelector('#collection-site')?.textContent.includes('WL-DEMO') &&
+      document.querySelector('#collection-last-received')?.textContent.includes(${JSON.stringify(last)}) &&
+      document.querySelector('#collection-page-view')?.textContent === ${JSON.stringify(pageView)} &&
+      document.querySelector('#collection-signup')?.textContent === ${JSON.stringify(signup)}`, 1500);
+    check("connection status shows the bound site without any live events", await connectionIs("暂无实际采集", "尚未收到", "尚未收到"));
+    await fetch(API + "/api/simulate", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ weeks: 1, seed: 42 }) });
+    await evaluate(`document.querySelector('#collection-refresh')?.click()`);
+    check("simulated traffic cannot mark the site as collecting", await waitUntil(`
+      /合成 [1-9]/.test(document.querySelector('#data-status').textContent)`, 1500) &&
+      await connectionIs("暂无实际采集", "尚未收到", "尚未收到"));
+
+    const sendLive = (eventName) => evaluate(`fetch('/g/collect', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ tid:'WL-DEMO', cid:'connection-check', en:${JSON.stringify(eventName)}, _ts:1767225600000 })
+    }).then(response => response.status)`);
+    for (const [eventName, signup] of [["page_view", "尚未收到"], ["signup", "已收到"]]) {
+      const accepted = await sendLive(eventName);
+      const status = await (await fetch(API + "/api/status")).json();
+      await evaluate(`document.querySelector('#collection-refresh')?.click()`);
+      check(`connection status shows a received ${eventName} and the server reception time`, accepted === 204 &&
+        await connectionIs("UTC", "已收到", signup) && await waitUntil(`
+          document.querySelector('#collection-last-received time')?.dateTime === ${JSON.stringify(status.collection?.last_received_at)}`, 1500));
+    }
+    await fetch(API + "/api/reset", { method: "POST" });
+
     // --- Walk the demo funnel with real clicks ---
     await go(DEMO + "/", "/");
     await evaluate(`document.querySelector('[data-track="entry_xhs"]').click()`);

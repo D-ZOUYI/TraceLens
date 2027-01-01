@@ -47,6 +47,35 @@ class ReportingServerTest(unittest.TestCase):
         }, user_agent)
         self.assertEqual(status, 204)
 
+    def test_collection_status_only_counts_live_events_and_uses_receipt_time(self):
+        empty = {"last_received_at": None, "has_page_view": False, "has_signup": False}
+        initial = self._request("/api/status")[1]
+        self.assertIsNone(initial["site"])
+        self.assertEqual(initial.get("collection"), empty)
+
+        with closing(store.connect(self.db_path)) as conn:
+            store.insert_events(conn, [
+                {"client_id": "demo", "event_name": name, "event_ts": 1767225600000,
+                 "received_at": "2026-12-20T12:00:00Z", "source_type": "simulated"}
+                for name in ("page_view", "signup")
+            ])
+        self.assertEqual(self._request("/api/status")[1]["collection"], empty)
+
+        payload = {"cid": "visitor", "tid": "my-site", "en": "page_view", "_ts": 1767225600000}
+        with patch.object(store, "now_iso", return_value="2026-01-02T09:00:00Z"):
+            self.assertEqual(self._request("/g/collect", payload)[0], 204)
+        observed = self._request("/api/status")[1]
+        self.assertEqual(observed["site"], "my-site")
+        self.assertEqual(observed["collection"], {
+            "last_received_at": "2026-01-02T09:00:00Z", "has_page_view": True, "has_signup": False,
+        })
+
+        with patch.object(store, "now_iso", return_value="2026-01-02T09:05:00Z"):
+            self.assertEqual(self._request("/g/collect", {**payload, "en": "signup", "_ts": 1767222000000})[0], 204)
+        self.assertEqual(self._request("/api/status")[1]["collection"], {
+            "last_received_at": "2026-01-02T09:05:00Z", "has_page_view": True, "has_signup": True,
+        })
+
     def test_custom_conversion_is_available_in_funnel_and_attribution(self):
         self._request("/api/config", {"conversion_events": ["lead"], "funnel_steps": [
             {"event": "page_view"}, {"event": "lead"},

@@ -339,6 +339,9 @@ def status(conn, tz_name="UTC"):
         "SELECT COUNT(*) AS total, "
         "SUM(CASE WHEN source_type = 'live' THEN 1 ELSE 0 END) AS live, "
         "SUM(CASE WHEN source_type = 'simulated' THEN 1 ELSE 0 END) AS simulated, "
+        "MAX(CASE WHEN source_type = 'live' THEN received_at END) AS last_live_received_at, "
+        "MAX(CASE WHEN source_type = 'live' AND event_name = 'page_view' THEN 1 ELSE 0 END) AS live_page_view, "
+        "MAX(CASE WHEN source_type = 'live' AND event_name = 'signup' THEN 1 ELSE 0 END) AS live_signup, "
         "MIN(event_ts) AS min_ts, MAX(event_ts) AS max_ts FROM events").fetchone()
     return {
         "total": row["total"] or 0,
@@ -347,4 +350,9 @@ def status(conn, tz_name="UTC"):
         "min_date": ms_to_date(row["min_ts"], tz_name) if row["min_ts"] else None,
         "max_date": ms_to_date(row["max_ts"], tz_name) if row["max_ts"] else None,
         "timezone": tz_name,
+        "collection": {
+            "last_received_at": row["last_live_received_at"],
+            "has_page_view": bool(row["live_page_view"]),
+            "has_signup": bool(row["live_signup"]),
+        },
     }

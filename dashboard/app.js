@@ -526,16 +526,62 @@
     $("#cfg-msg").textContent = `已填入示例「${tpl.name}」：${tpl.description || ""}。可以按需要改一改，然后点「保存并重建」。`;
   }
 
+  function renderCollectionStatus(status) {
+    const { site, timezone, collection } = status;
+    $("#collection-site").textContent = site === "WL-DEMO" ? "WL-DEMO（演示站）" : site || "未绑定";
+    const recent = $("#collection-last-received");
+    const receivedAt = collection.last_received_at;
+    if (receivedAt) {
+      const time = document.createElement("time");
+      time.dateTime = receivedAt;
+      try {
+        time.textContent = new Date(receivedAt).toLocaleString("zh-CN", {
+          timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
+          hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
+        }) + ` ${timezone}`;
+      } catch (e) {
+        time.textContent = receivedAt;
+      }
+      recent.replaceChildren(time);
+    } else {
+      recent.textContent = "暂无实际采集";
+    }
+    for (const [selector, received] of [["#collection-page-view", collection.has_page_view],
+                                       ["#collection-signup", collection.has_signup]]) {
+      const indicator = $(selector);
+      indicator.textContent = received ? "已收到" : "尚未收到";
+      indicator.classList.toggle("received", received);
+    }
+  }
+
+  let dataStatusRequest = 0;
+  async function loadDataStatus() {
+    const request = ++dataStatusRequest;
+    const refresh = $("#collection-refresh");
+    const error = $("#collection-status-error");
+    refresh.disabled = true;
+    error.hidden = true;
+    try {
+      const status = await api("/api/status");
+      if (request !== dataStatusRequest) return;
+      renderCollectionStatus(status);
+      $("#data-status").textContent =
+        `事件总数 ${fmt(status.total)}（实时 ${fmt(status.live)}，合成 ${fmt(status.simulated)}）· 日期范围 ${status.min_date || "-"} ~ ${status.max_date || "-"}`;
+    } catch (e) {
+      if (request === dataStatusRequest) error.hidden = false;
+      console.error(e);
+    } finally {
+      if (request === dataStatusRequest) refresh.disabled = false;
+    }
+  }
+
   async function loadData() {
-    const [st, defs, ev, cfg, tpl] = await Promise.all([
-      api("/api/status"), api("/api/definitions"), api("/api/events?limit=50"), api("/api/config"),
-      api("/api/config/templates")
+    const [defs, ev, cfg, tpl] = await Promise.all([
+      api("/api/definitions"), api("/api/events?limit=50"), api("/api/config"), api("/api/config/templates"), loadDataStatus()
     ]);
     cfgTemplates = tpl.templates || [];
     renderConfigTemplates();
     renderConfig(cfg);
-    $("#data-status").textContent =
-      `事件总数 ${fmt(st.total)}（实时 ${fmt(st.live)}，合成 ${fmt(st.simulated)}）· 日期范围 ${st.min_date || "-"} ~ ${st.max_date || "-"}`;
     $("#definitions").innerHTML = table(["指标", "口径", "来源"], defs.metrics.map((m) => [m.name, m.definition, m.source]));
     $("#raw-events").innerHTML = table(["时间", "类型", "事件", "访客", "会话", "页面", "来源/媒介", "设备", "地区", "互动(ms)"],
       ev.events.map((e) => [
@@ -687,6 +733,7 @@
       showTab(state.tab);
     });
     $("#attr-run").addEventListener("click", () => loadAttribution().catch(console.error));
+    $("#collection-refresh").addEventListener("click", loadDataStatus);
     $("#btn-simulate").addEventListener("click", async () => {
       $("#data-status").textContent = "正在生成合成数据…";
       await api("/api/simulate", {

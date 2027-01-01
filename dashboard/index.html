@@ -166,6 +166,19 @@
   </section>
   <section id="tab-data" class="tab">
     <h2>数据与口径</h2>
+    <div class="panel">
+      <div class="panel-heading">
+        <h3>接入状态</h3>
+        <button type="button" class="text-button" id="collection-refresh">刷新状态</button>
+      </div>
+      <dl class="collection-status" aria-live="polite">
+        <div><dt>绑定站点</dt><dd id="collection-site">—</dd></div>
+        <div><dt>最近一次实际采集</dt><dd id="collection-last-received">—</dd></div>
+        <div><dt>浏览事件</dt><dd><span class="collection-event" id="collection-page-view">—</span></dd></div>
+        <div><dt>注册事件</dt><dd><span class="collection-event" id="collection-signup">—</span></dd></div>
+      </dl>
+      <p class="error-banner" id="collection-status-error" role="status" hidden>暂时无法读取接入状态，请重试。</p>
+    </div>
     <div class="controls">
       <button id="btn-simulate">生成合成数据（12 周）</button>
       <button id="btn-reset" class="danger">清空全部事件</button>
