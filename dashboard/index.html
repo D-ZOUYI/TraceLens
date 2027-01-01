@@ -85,6 +85,29 @@
   </section>
   <section id="tab-acquisition" class="tab">
     <div class="page-heading"><div><h2>流量与增长</h2><p class="muted" id="acq-range"></p></div></div>
+    <details class="panel weekly-panel" id="weekly-comparison">
+      <summary>过去 7 天，什么变了</summary>
+      <p class="muted" id="weekly-message" role="status" hidden></p>
+      <div id="weekly-result" hidden>
+        <div class="weekly-periods muted">
+          <span>本期 <strong id="weekly-current"></strong></span>
+          <span>上期 <strong id="weekly-previous"></strong></span>
+          <span id="weekly-scope"></span>
+        </div>
+        <div class="weekly-controls">
+          <div class="segmented" id="weekly-dimensions" aria-label="对比维度">
+            <button type="button" data-weekly-dimension="channels" aria-pressed="true">渠道</button>
+            <button type="button" data-weekly-dimension="landing_pages" aria-pressed="false">落地页</button>
+          </div>
+          <div class="segmented" id="weekly-metrics" aria-label="排序方式">
+            <button type="button" data-weekly-metric="sessions" aria-pressed="true">按访问变化</button>
+            <button type="button" data-weekly-metric="signups" aria-pressed="false">按注册变化</button>
+          </div>
+        </div>
+        <p class="muted panel-note" id="weekly-definition"></p>
+        <div id="weekly-table" class="scroll-list"></div>
+      </div>
+    </details>
     <div id="acq-kpis" class="kpis headline-kpis"></div>
     <div class="grid2 growth-grid">
       <div class="panel"><div class="panel-heading"><div><h3>国内外流量</h3><p class="muted">访客所在地与流量平台归属</p></div></div>

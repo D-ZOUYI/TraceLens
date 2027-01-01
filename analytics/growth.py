@@ -1,5 +1,6 @@
 """Non-payment growth metrics based on human sessions and first registration."""
-from collections import Counter
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
 import re
 
 from . import channels, config, metrics, session_store
@@ -36,7 +37,7 @@ def _registrations(conn, start, end, source_type):
             JOIN sessions s ON s.rowid = {session_store.EVENT_SESSION_ROWID}
             WHERE e.event_name = 'signup' AND e.event_ts <= ? AND s.bot_suspect = 0
         )
-        SELECT r.client_id, r.event_ts, r.region, first.source, first.medium
+        SELECT r.client_id, r.event_ts, r.region, first.source, first.medium, first.landing_page
         FROM ranked r JOIN sessions first ON first.rowid = (
             SELECT f.rowid FROM sessions f WHERE f.client_id = r.client_id AND f.source_type = r.source_type AND f.bot_suspect = 0
             ORDER BY f.start_ts, f.start_event_id LIMIT 1
@@ -50,6 +51,58 @@ def _share(count, total):
 
 def _ranked(counter):
     return sorted(counter.items(), key=lambda entry: (-entry[1], entry[0]))
+
+
+def _growth_landing(path):
+    path = path or "(not set)"
+    return None if COMMERCE_PATH.search(path) else path
+
+
+def _weekly_rows(counts, dimension):
+    rows = []
+    for label, totals in sorted(counts.items()):
+        row = {dimension: label}
+        for metric in ("sessions", "signups"):
+            previous = totals[metric, "previous"]
+            current = totals[metric, "current"]
+            row[metric] = {"previous": previous, "current": current, "delta": current - previous}
+        rows.append(row)
+    return rows
+
+
+def weekly_changes(conn, tz_name="UTC", *, source_type="all", now=None):
+    """Compare the last two complete seven-day windows in the site's calendar."""
+    zone = session_store.get_zone(tz_name)
+    today = (datetime.now(zone) if now is None else now.astimezone(zone)).date()
+    from_date = (today - timedelta(days=7)).isoformat()
+    to_date = (today - timedelta(days=1)).isoformat()
+    previous_from, previous_to = metrics.previous_range(from_date, to_date)
+    start = metrics.date_to_ms(previous_from, tz_name)
+    split = metrics.date_to_ms(from_date, tz_name)
+    end = metrics.date_to_ms(today.isoformat(), tz_name)
+
+    session_store.ensure_rollups(conn, tz_name)
+    visits = conn.execute("""
+        SELECT start_ts, source, medium, landing_page FROM sessions
+        WHERE start_ts >= ? AND start_ts < ? AND bot_suspect = 0 AND ? IN ('all', source_type)
+    """, (start, end, source_type))
+    registrations = _registrations(conn, start, end - 1, source_type)
+    channel_counts = defaultdict(Counter)
+    landing_counts = defaultdict(Counter)
+    for metric, rows, timestamp in (("sessions", visits, "start_ts"), ("signups", registrations, "event_ts")):
+        for row in rows:
+            period = "current" if row[timestamp] >= split else "previous"
+            _, kind, _ = channels.classify(row["source"], row["medium"])
+            channel_counts[kind][metric, period] += 1
+            landing = _growth_landing(row["landing_page"])
+            if landing is not None:
+                landing_counts[landing][metric, period] += 1
+    return {
+        "ranges": {"previous": {"from": previous_from, "to": previous_to}, "current": {"from": from_date, "to": to_date}},
+        "timezone": tz_name, "source_type": source_type,
+        "channels": _weekly_rows(channel_counts, "channel"),
+        "landing_pages": _weekly_rows(landing_counts, "path"),
+    }
 
 
 def report(conn, from_date=None, to_date=None, tz_name="UTC", days=30, *, source_type="all"):
@@ -74,8 +127,8 @@ def report(conn, from_date=None, to_date=None, tz_name="UTC", days=30, *, source
         source_sessions[source, kind, market] += 1
         source_kinds[kind] += 1
         raw_sources[row["source"] or "(direct)", row["medium"] or "(none)"] += 1
-        landing = row["landing_page"] or "(not set)"
-        if not COMMERCE_PATH.search(landing):
+        landing = _growth_landing(row["landing_page"])
+        if landing is not None:
             landing_pages[landing] += 1
     users = conn.execute(f"""
         SELECT COUNT(*) FROM (SELECT DISTINCT e.source_type, e.client_id {PERIOD_HUMAN_EVENTS})

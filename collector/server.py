@@ -276,6 +276,8 @@ class ApiHandler(BaseHTTPRequestHandler):
             elif path == "/api/growth":
                 days = self._int_param(q, "days", 30, 1, 366)
                 self._json(growth.report(conn, q.get("from"), q.get("to"), tz, days, source_type=source_type))
+            elif path == "/api/growth/weekly":
+                self._json(growth.weekly_changes(conn, tz, source_type=source_type))
             elif path == "/api/seo":
                 self._json(seo.report(conn, source_type=source_type))
             elif path == "/api/realtime":

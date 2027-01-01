@@ -2,6 +2,7 @@
   "use strict";
   const state = { from: "", to: "", resolvedRange: null, sourceType: "live", days: 30, tab: "overview", realtimeTimer: null,
     request: 0, series: "traffic", trendDate: "", region: "visitor", channel: "all", overview: null, growth: null };
+  const weekly = { report: null, dimension: "channels", metric: "sessions", request: 0 };
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const fmt = (n) => (n == null ? "-" : Number(n).toLocaleString("zh-CN"));
@@ -276,6 +277,51 @@
     })), "sessions");
   }
 
+  function renderWeeklyChanges() {
+    if (!weekly.report) return;
+    const channels = weekly.dimension === "channels";
+    const visits = weekly.metric === "sessions";
+    const rows = weekly.report[weekly.dimension]
+      .filter((row) => row[weekly.metric].previous || row[weekly.metric].current)
+      .sort((a, b) => Math.abs(b[weekly.metric].delta) - Math.abs(a[weekly.metric].delta));
+    const metricName = visits ? "访问会话" : "新注册";
+    $("#weekly-definition").textContent = visits ? "会话计入开始当天，按变化量大小排行。"
+      : "注册计入首次注册当天，归到访客第一次来时的渠道和落地页。";
+    $("#weekly-table").innerHTML = rows.length ? table([
+      channels ? "渠道" : "落地页", `上期${metricName}`, `本期${metricName}`, "变化量"
+    ], rows.map((row) => {
+      const label = channels ? KINDS[row.channel] : row.path === "(not set)" ? "未知落地页" : row.path;
+      const { previous, current, delta } = row[weekly.metric];
+      const change = delta > 0 ? (previous ? "+" : "新增 ") + fmt(delta) : delta < 0 ? "−" + fmt(-delta) : "0";
+      return [label, fmt(previous), fmt(current), change];
+    })) : empty(`两个 7 天内暂无${metricName}数据。`);
+  }
+
+  async function loadWeeklyChanges(request) {
+    const run = ++weekly.request;
+    const current = () => run === weekly.request && request === state.request;
+    const message = $("#weekly-message");
+    weekly.report = null;
+    $("#weekly-result").hidden = true;
+    message.textContent = "正在读取对比数据…";
+    message.hidden = false;
+    try {
+      const report = await api("/api/growth/weekly?" + qs(sourceParams()));
+      if (!current()) return;
+      weekly.report = report;
+      const { previous, current: period } = report.ranges;
+      $("#weekly-current").textContent = `${period.from} 至 ${period.to}`;
+      $("#weekly-previous").textContent = `${previous.from} 至 ${previous.to}`;
+      $("#weekly-scope").textContent = `${DATA_SOURCES[report.source_type]} · ${report.timezone}`;
+      renderWeeklyChanges();
+      message.hidden = true;
+      $("#weekly-result").hidden = false;
+    } catch (error) {
+      if (current()) message.textContent = "对比数据加载失败，请收起后重新展开。";
+      console.error(error);
+    }
+  }
+
   async function loadAcquisition(request) {
     const g = await api("/api/growth?" + qs(reportParams()));
     if (request !== state.request) return;
@@ -307,6 +353,7 @@
       g.raw_sources.map((r) => [r.source, r.medium, fmt(r.sessions), pct(r.share)]));
     $("#acq-landing").innerHTML = table(["落地页", "会话", "占比"],
       g.landing_pages.map((p) => [p.path, fmt(p.sessions), pct(p.share)]));
+    if ($("#weekly-comparison").open) void loadWeeklyChanges(request);
   }
 
   async function loadSeo(request) {
@@ -669,6 +716,19 @@
       state.region = button.dataset.region;
       pressed("#region-modes", "region", state.region);
       renderRegions();
+    }));
+    $("#weekly-comparison").addEventListener("toggle", (event) => {
+      if (event.currentTarget.open && state.tab === "acquisition") void loadWeeklyChanges(state.request);
+    });
+    $$("#weekly-dimensions button").forEach((button) => button.addEventListener("click", () => {
+      weekly.dimension = button.dataset.weeklyDimension;
+      pressed("#weekly-dimensions", "weeklyDimension", weekly.dimension);
+      renderWeeklyChanges();
+    }));
+    $$("#weekly-metrics button").forEach((button) => button.addEventListener("click", () => {
+      weekly.metric = button.dataset.weeklyMetric;
+      pressed("#weekly-metrics", "weeklyMetric", weekly.metric);
+      renderWeeklyChanges();
     }));
     $("#channel-modes").addEventListener("click", (event) => {
       const button = event.target.closest("button[data-channel]");

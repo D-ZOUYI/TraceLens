@@ -67,6 +67,87 @@ class GrowthTest(unittest.TestCase):
         self.assertEqual(overview["kpis"]["pv"], 2)
         self.assertEqual(overview["kpis"]["signups"], 1)
 
+    def test_weekly_changes_use_two_complete_seven_day_ranges_in_site_timezone(self):
+        now = datetime.fromisoformat("2026-01-14T16:30:00+00:00")  # Jan 15 in Shanghai
+        for client, moment in [
+            ("before", "2025-12-31T23:59:59.999+08:00"),
+            ("previous-start", "2026-01-01T00:00:00+08:00"),
+            ("previous-end", "2026-01-07T23:59:59.999+08:00"),
+            ("current-start", "2026-01-08T00:00:00+08:00"),
+            ("current-end", "2026-01-14T23:59:59.999+08:00"),
+            ("today", "2026-01-15T00:00:00+08:00"),
+        ]:
+            store.insert_events(self.conn, [dict(client_id=client, event_name="page_view", source="google",
+                                                 page_path="/search", event_ts=int(datetime.fromisoformat(moment).timestamp() * 1000))])
+        today = int(datetime.fromisoformat("2026-01-15T00:00:00+08:00").timestamp() * 1000)
+        store.insert_events(self.conn, [dict(client_id="today", event_name="signup", source="google",
+                                             page_path="/search", event_ts=today)])
+
+        report = growth.weekly_changes(self.conn, "Asia/Shanghai", now=now)
+        self.assertEqual(report["ranges"], {
+            "previous": {"from": "2026-01-01", "to": "2026-01-07"},
+            "current": {"from": "2026-01-08", "to": "2026-01-14"},
+        })
+        self.assertEqual(report["channels"][0]["sessions"], {"previous": 2, "current": 2, "delta": 0})
+        self.assertEqual(report["channels"][0]["signups"], {"previous": 0, "current": 0, "delta": 0})
+
+    def test_weekly_changes_counts_growth_and_credits_signup_to_first_visit(self):
+        previous = int(datetime(2026, 1, 3, 12, tzinfo=timezone.utc).timestamp() * 1000)
+        current = previous + 7 * 86400000
+        for period, stamp, emails, searches in [("previous", previous, 10, 50), ("current", current, 25, 30)]:
+            for medium, path, count in [("email", "/from-mail", emails), ("organic", "/search", searches)]:
+                for index in range(count):
+                    client_id = f"{period}-{medium}-{index}"
+                    if period == "current" and medium == "organic":
+                        client_id = {0: "previous-email-0", 1: "previous-organic-1"}.get(index, client_id)
+                    source = "newsletter" if medium == "email" else ("google" if index % 2 == 0 else "bing")
+                    store.insert_events(self.conn, [dict(client_id=client_id, event_name="page_view",
+                                                         event_ts=stamp, source=source, medium=medium, page_path=path)])
+        for client, stamp, source in [("previous-organic-1", previous, "bing"), ("previous-email-0", current, "google"),
+                                      ("previous-organic-1", current, "bing")]:
+            store.insert_events(self.conn, [dict(client_id=client, event_name="signup", event_ts=stamp + 1000,
+                                                 source=source, medium="organic", page_path="/signup-success")])
+        store.insert_events(self.conn, [dict(client_id="current-email-0", event_name="signup", event_ts=current,
+                                             source_type="simulated", source="reddit", medium="social", page_path="/sample")])
+
+        now = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        report = growth.weekly_changes(self.conn, now=now, source_type="live")
+        channels_by_kind = {row["channel"]: row for row in report["channels"]}
+        landings = {row["path"]: row for row in report["landing_pages"]}
+        expected = {
+            "seo": {"sessions": {"previous": 50, "current": 30, "delta": -20},
+                    "signups": {"previous": 1, "current": 0, "delta": -1}},
+            "email": {"sessions": {"previous": 10, "current": 25, "delta": 15},
+                      "signups": {"previous": 0, "current": 1, "delta": 1}},
+        }
+        self.assertEqual(set(channels_by_kind), set(expected))
+        self.assertEqual(set(landings), {"/search", "/from-mail"})
+        for kind, path in [("seo", "/search"), ("email", "/from-mail")]:
+            for metric, counts in expected[kind].items():
+                self.assertEqual(channels_by_kind[kind][metric], counts)
+                self.assertEqual(landings[path][metric], counts)
+
+        sim = growth.weekly_changes(self.conn, now=now, source_type="simulated")
+        self.assertEqual([row["channel"] for row in sim["channels"]], ["social"])
+        self.assertEqual(sim["landing_pages"][0]["path"], "/sample")
+        self.assertEqual(sim["channels"][0]["signups"]["current"], 1)
+
+    def test_weekly_signup_uses_acquisition_history_before_both_periods(self):
+        old = int(datetime(2025, 12, 28, tzinfo=timezone.utc).timestamp() * 1000)
+        recent = int(datetime(2026, 1, 10, tzinfo=timezone.utc).timestamp() * 1000)
+        store.insert_events(self.conn, [
+            dict(client_id="new", event_name="page_view", event_ts=old, source="newsletter", medium="email", page_path="/archive"),
+            dict(client_id="new", event_name="signup", event_ts=recent, source="google", page_path="/signup-success"),
+            dict(client_id="returning", event_name="signup", event_ts=old, source="(direct)", page_path="/"),
+            dict(client_id="returning", event_name="signup", event_ts=recent, source="google", page_path="/signup-success"),
+        ])
+        report = growth.weekly_changes(self.conn, now=datetime(2026, 1, 15, tzinfo=timezone.utc))
+        self.assertEqual([(row["channel"], row["signups"]["delta"]) for row in report["channels"]],
+                         [("email", 1), ("seo", 0)])
+        archive = next(row for row in report["landing_pages"] if row["path"] == "/archive")
+        self.assertEqual(archive["sessions"], {"previous": 0, "current": 0, "delta": 0})
+        self.assertEqual(archive["signups"], {"previous": 0, "current": 1, "delta": 1})
+
     def test_import_logs_dedupes_and_separates_ai_fetches_from_crawlers(self):
         entries = [
             dict(RayID="a", EdgeStartTimestamp="2026-01-02T08:09:12Z", ClientRequestURI="/guide?token=discard", ClientRequestUserAgent="ChatGPT-User/1.0", EdgeResponseStatus=200),

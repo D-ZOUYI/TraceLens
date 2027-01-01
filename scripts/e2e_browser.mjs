@@ -109,7 +109,7 @@ async function launchBrowser() {
 async function main() {
   const tmpDbDir = mkdtempSync(path.join(tmpdir(), "tracelens-e2e-db-"));
   const dbPath = path.join(tmpDbDir, "e2e.db");
-  const server = spawn("python", ["scripts/run.py", "serve", "--db", dbPath, "--site", "WL-DEMO",
+  const server = spawn("python", ["scripts/run.py", "serve", "--db", dbPath, "--site", "WL-DEMO", "--tz", "UTC",
     "--port", String(API_PORT), "--demo-port", String(DEMO_PORT)],
     { cwd: ROOT, stdio: "ignore" });
   let browser = null;
@@ -432,6 +432,60 @@ async function main() {
       fetch(${JSON.stringify(API + "/api/events?limit=100")}).then(r => r.json()).then(d =>
         d.events.filter(e => e.event_id === ${JSON.stringify(failedSignupId)} && e.event_name === 'signup').length === 1 &&
         !(${savedLocally()}))`, 4500));
+
+    // --- Two complete weeks, ranked by the magnitude of the selected change. ---
+    await go(API + "/", "/");
+    await fetch(API + "/api/reset", { method: "POST" });
+    const weeklyNow = Date.now();
+    const day = (daysAgo) => new Date(weeklyNow - daysAgo * 86400000).toISOString().slice(0, 10);
+    for (const [daysAgo, cid, source, medium, page, event = "page_view"] of [
+      [10, "s1", "google", "organic", "/search"], [10, "s2", "google", "organic", "/search"],
+      [10, "s3", "bing", "organic", "/search"], [10, "s4", "bing", "organic", "/search"],
+      [10, "returning", "newsletter", "email", "/campaign"],
+      [4, "returning", "google", "organic", "/search"], [4, "returning", "google", "organic", "/signup-success", "signup"],
+      [4, "m1", "newsletter", "email", "/campaign"], [4, "m2", "newsletter", "email", "/campaign"],
+      [4, "m3", "newsletter", "email", "/campaign"],
+      [0, "today", "github.com", "referral", "/today"],
+    ]) {
+      const received = await fetch(API + "/g/collect", { method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": VISITOR_AGENT },
+        body: JSON.stringify({ tid: "WL-DEMO", cid, en: event,
+          _ts: Date.parse(`${day(daysAgo)}T00:00:00Z`), "ep.source": source, "ep.medium": medium, "ep.page_path": page }) });
+      if (received.status !== 204) throw new Error("Weekly comparison fixture failed");
+    }
+    await fetch(API + "/api/simulate", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ weeks: 1, seed: 42 }) });
+    await go(API + "/", "/");
+    await openReport("acquisition");
+    await waitUntil(`document.querySelector('#acq-kpis .kpi-val')?.offsetWidth > 0`);
+    const clickWeekly = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)})?.click()`);
+    await clickWeekly("#weekly-comparison summary");
+    const weeklyRows = `Array.from(document.querySelectorAll('#weekly-table tbody tr'),
+      tr => Array.from(tr.cells, cell => cell.textContent))`;
+    const hasWeeklyRows = (rows) => waitUntil(`JSON.stringify(${weeklyRows}) === ${JSON.stringify(JSON.stringify(rows))}`, 1700);
+    check("weekly comparison shows both complete date ranges", await waitUntil(`
+      document.querySelector('#weekly-current')?.textContent.includes('${day(7)} 至 ${day(1)}') &&
+      document.querySelector('#weekly-previous')?.textContent.includes('${day(14)} 至 ${day(8)}')`, 1700));
+    check("channel traffic sorts the larger decline ahead of the increase", await hasWeeklyRows([
+      ["SEO · 搜索", "4", "1", "−3"], ["邮件", "1", "3", "+2"],
+    ]));
+    await clickWeekly('[data-weekly-dimension="landing_pages"]');
+    check("landing page traffic uses the same signed ranking", await hasWeeklyRows([
+      ["/search", "4", "1", "−3"], ["/campaign", "1", "3", "+2"],
+    ]));
+    await clickWeekly('[data-weekly-metric="signups"]');
+    check("the signup is ranked under its first landing page", await hasWeeklyRows([["/campaign", "0", "1", "新增 1"]]));
+    await clickWeekly('[data-weekly-dimension="channels"]');
+    check("the signup is ranked under its first channel", await hasWeeklyRows([["邮件", "0", "1", "新增 1"]]));
+    await clickWeekly('[data-weekly-metric="sessions"]');
+    await evaluate(`(() => {
+      const picker = document.querySelector('#data-scope');
+      picker.value = 'simulated';
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    check("weekly comparison follows the simulated data filter", await waitUntil(`
+      document.querySelector('#weekly-scope')?.textContent.includes('模拟数据') &&
+      (${weeklyRows}).some(row => row[1] === '0' && Number(row[2].replaceAll(',', '')) > 3)`, 3000));
     try { await Promise.race([cdp.send("Browser.close"), sleep(500)]); } catch (e) {}
     cdp.close();
   } finally {
